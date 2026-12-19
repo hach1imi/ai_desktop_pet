@@ -420,8 +420,9 @@ namespace HakimiDesktopPet
             var pending=new List<string>();
             for (int i=0;i<PetFiles.Length;i++)
             {
-                foreach (var pose in new[]{"happy","fond","cheer","empty","working","aba"})
+                foreach (var pose in new[]{"happy","fond","look_left","look_right","cheer","empty","working","aba"})
                 {
+                    if ((i==0 && pose=="look_left") || (i==2 && pose=="look_right")) continue;
                     if (i==2 && pose=="aba") continue;
                     string name=PetFiles[i]+(i==0 && pose=="working" ? "antigravity" : pose)+".png";
                     if (!_art.ContainsKey(name)) pending.Add(name);

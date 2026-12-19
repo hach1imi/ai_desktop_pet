@@ -12,13 +12,19 @@ namespace HakimiDesktopPet
         private sealed class Performance
         {
             public string Mood="", Mode="", Pose="", Sprite="";
-            public double Since, Start, End, NextRest, Touch=-100, Look=-100;
-            public int Direction;
+            public double Since, Start, End, NextRest, Touch=-100, Look, LookEnd, NoticeAt;
+            public int LookTarget=-1, Direction, Facing;
             public bool Quiet;
             public readonly Dictionary<string,int> Line = new Dictionary<string,int>();
             public readonly RotateTransform Lean = new RotateTransform(0,92,109);
             public readonly Accent[] Accents = new Accent[10];
             public PoseTransition Transition;
+
+            public void StopLooking()
+            {
+                LookTarget=-1;
+                Facing=Direction=0;
+            }
 
             public void Play(string pose, double now, double seconds, bool quiet)
             {
@@ -87,11 +93,12 @@ namespace HakimiDesktopPet
             if (a.Mood==mood && a.Mode==_mode) return;
             bool stopped=a.Mood=="working" && now-a.Since>=2 && a.Mode=="live"
                          && _mode=="live" && Free(mood) && _slots[i].Visibility==Visibility.Visible;
+            if (a.Mode!=_mode) a.StopLooking();
             a.Mood=mood;
             a.Since=now;
             a.Mode=_mode;
             a.NextRest=now+23+9*i;
-            a.Touch=a.Look=-100;
+            a.Touch=-100;
             a.Pose="";
             if (_showcase && (_mode=="fond" || _mode=="cheer"))
                 a.Play(_mode,now,double.PositiveInfinity,false);
@@ -107,6 +114,9 @@ namespace HakimiDesktopPet
         {
             var a=_acts[i];
             string action=a.Pose=="" ? a.Mood : a.Pose;
+            // A glance changes the art, never the source mood, quota or dialogue.
+            if (a.Facing!=0 && Free(a.Mood) && a.Pose=="")
+                action=a.Facing<0 ? "look_left" : "look_right";
             string key=i==0 && _airborne ? "antigravity" : CloudArt(action);
             Image picture=i==0?_hakimiImage:i==1?_dragon:_qwenImage;
             var previous=picture.Source;
@@ -123,10 +133,10 @@ namespace HakimiDesktopPet
         private void ReactToTouch(int i, double now)
         {
             var a=_acts[i];
-            bool interrupted=now-a.Touch<.55 || now-a.Look<1.25;
+            bool interrupted=now-a.Touch<.55 || a.Facing!=0;
             a.Touch=now;
-            a.Look=-100;
-            if (Free(a.Mood) && !_showcase && !(i==0 && _airborne))
+            a.StopLooking();
+            if (Free(a.Mood) && (!_showcase || _mode=="fond") && !(i==0 && _airborne))
             {
                 NextLine(i,"fond");
                 a.Play("fond",now,2.5,false);
@@ -141,17 +151,50 @@ namespace HakimiDesktopPet
                 CycleQuip(true);
             }
 
-            // Neighbours only turn to look when they are free; never steal focus.
+            // One pending target per visible neighbour. Repeated taps extend the
+            // same glance instead of sending the observer back to the first frame.
             for(int j=0;j<3;j++)
             {
+                if(i==j || _slots[j].Visibility!=Visibility.Visible) continue;
                 var other=_acts[j];
-                if(i!=j && _slots[j].Visibility==Visibility.Visible && Free(other.Mood) && other.Pose=="")
+                int direction=Math.Sign(i-j);
+                if (other.Direction!=direction || now>=other.LookEnd)
                 {
-                    if (now-other.Look<1.25) other.Transition.InterruptGesture(now);
-                    other.Direction=Math.Sign(i-j);
-                    other.Look=now+.10+.09*Math.Abs(i-j);
+                    other.Direction=direction;
+                    other.NoticeAt=other.Look=now+(other.Facing==0 ? .09*Math.Abs(i-j) : 0);
                 }
+                else
+                {
+                    if (now>other.LookEnd-.38) other.Transition.InterruptGesture(now);
+                    if (now-other.NoticeAt>.6) other.NoticeAt=now;
+                }
+                other.LookTarget=i;
+                other.LookEnd=now+2.25;
+                other.NextRest=Math.Max(other.NextRest,other.LookEnd+4);
             }
+        }
+
+        private void TickLook(int i, double t, bool visible)
+        {
+            var a=_acts[i];
+            if(a.LookTarget<0) return;
+            if(!visible || _slots[a.LookTarget].Visibility!=Visibility.Visible || t>=a.LookEnd)
+            {
+                bool turned=a.Facing!=0;
+                a.StopLooking();
+                if(turned) ApplyPose(i,t);
+                return;
+            }
+            if(t<a.Look || a.Facing==a.Direction) return;
+            a.Facing=a.Direction;
+            a.Touch=-100;
+            // Retire a prior cuddle but let a fresh work-complete action play out.
+            if(a.Pose=="fond")
+            {
+                a.Pose="";
+                if (i==FocusedIndex) SyncLine();
+            }
+            ApplyPose(i,t);
         }
 
         private string DialogueKey
@@ -194,6 +237,7 @@ namespace HakimiDesktopPet
                 var a=_acts[i];
                 if (a.Mood=="") continue;
                 bool visible=_slots[i].Visibility==Visibility.Visible;
+                TickLook(i,t,visible);
                 if (a.Pose!="" && t>=a.End)
                 {
                     a.Pose="";
@@ -225,7 +269,6 @@ namespace HakimiDesktopPet
             double time=t+2.1*i;
             double touch=t-a.Touch;
             double ping=touch>=0 && touch<.55 ? Math.Sin(touch*17)*Math.Exp(-touch*6.3) : 0;
-            double look=Bell((t-a.Look)/1.25)*a.Direction;
             double x=0, y=0, angle=0, spring=0;
             bool flying=i==0 && _airborne;
             bool asleep=(i==1 && a.Mood=="lowIdle") || (a.Mood=="empty" && i>0);
@@ -296,7 +339,16 @@ namespace HakimiDesktopPet
                 angle=(i==0?-5.2:i==1?2.4:-3.1)*beat+1.1*Math.Sin(time*1.7);
                 if(i==2) spring=.022*beat;
             }
-            var body=a.Transition.Sample(t,new Posture(x+2*look,y+2*ping,angle+4.6*look,
+            if(a.Facing!=0)
+            {
+                double weight=Ease((t-a.Look)/.24)*Ease((a.LookEnd-t)/.38);
+                double turn=a.Facing*weight;
+                // The inverted cat's head is below the pivot. Keep her roll intact.
+                x=x*(1-.65*weight)+turn*(flying?10:7);
+                angle=angle*(1-.8*weight)+turn*(flying?9*Math.Cos(Math.PI*_turnPhase):9);
+                y-=weight*(2+2.5*Bell((t-a.Look)/.52));
+            }
+            var body=a.Transition.Sample(t,new Posture(x,y+2*ping,angle,
                                                        spring+ping*(flying?.060:.102)));
             var drift=i==0?_petFloatTransform:i==1?_drift:_qwenDrift;
             var tilt=i==0?_petTiltTransform:a.Lean;
@@ -349,6 +401,8 @@ namespace HakimiDesktopPet
         private static readonly DrawingImage Zap=DrawBadge("M12,0 L3,11 9,11 7,19 17,7 11,7Z","#91F5FF","#2682BC");
         private static readonly DrawingImage SleepZ=DrawBadge("M1,2 L15,2 4,16 17,16 17,20 0,20 0,16 10,6 1,6Z","#E9DEFF","#8564BA");
         private static readonly DrawingImage Ring=DrawBadge("M1,8 A7,7 0 1 1 15,8 A7,7 0 1 1 1,8Z","#00FFFFFF","#68C8D0");
+        private static readonly DrawingImage Notice=DrawBadge(
+            "M1,8 L9,0 12,4 Z M4,11 L18,8 18,13 Z M1,14 L12,18 9,22 Z","#FFE894","#AE6739");
 
         private void InitAccents()
         {
@@ -468,7 +522,7 @@ namespace HakimiDesktopPet
                 Point tip=_hakimiImage.RenderTransform.Transform(new Point(85+9*p,115));
                 Stamp(pool[n++],Ice,tip.X+2,tip.Y,10+6*Bell(p),Bell(p),160*p);
             }
-            else if(a.Mood=="hungry" && a.Pose=="")
+            else if(a.Mood=="hungry" && a.Pose=="" && a.Facing==0)
             {
                 double p=(time%6.1)/1.9;
                 if(p<1)
@@ -479,7 +533,7 @@ namespace HakimiDesktopPet
                     Stamp(pool[n++],Star,x+(i==0?13:-13),41-21*p,15,Bell(p),35*p);
                 }
             }
-            else if(a.Mood=="happy" && a.Pose=="")
+            else if(a.Mood=="happy" && a.Pose=="" && a.Facing==0)
             {
                 double p=(time%7.8)/1.5;
                 if(p<1)
@@ -500,6 +554,15 @@ namespace HakimiDesktopPet
                     Stamp(pool[n++],k==1?Heart:sigil,93+side*(48+24*p+5*k),
                         53+(flying?61:0)-p*42+6*k,14+4*k,1-p,side*55*p);
                 }
+            }
+            if(a.Facing!=0 && n<pool.Length)
+            {
+                double ageLook=t-a.NoticeAt;
+                double pop=Bell(ageLook/.48);
+                double strength=Ease(ageLook/.18)*Ease((1.32-ageLook)/.5);
+                double height=flying?48+89*_turnPhase:48;
+                if(strength>0) Stamp(pool[n++],Notice,93+a.Facing*(87+3*pop),height+offset.Y,
+                    20+6*pop,strength,a.Facing>0?-12:192);
             }
             for(;n<pool.Length;n++) if(pool[n].Tile.Opacity!=0) pool[n].Tile.Opacity=0;
         }

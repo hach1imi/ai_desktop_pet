@@ -136,7 +136,7 @@ namespace HakimiDesktopPet
                 tangent = speed;
                 start = now;
                 bool soft = action == "lowIdle" || action == "empty" || action == "aba";
-                bool quick = action == "fond" || action == "cheer";
+                bool quick = action == "fond" || action == "cheer" || action == "look_left" || action == "look_right";
                 duration = Config.TransitionMs * .001 * (soft ? 1.35 : quick ? .72 : 1);
                 dip = landing ? 2.6 : soft ? 1.9 : action == "working" ? 2.1 : quick ? .8 : -1.2;
 
