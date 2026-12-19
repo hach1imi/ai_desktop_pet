@@ -1,0 +1,18 @@
+{
+  "CodexEnabled": true,
+  "CodexHome": "",
+  "CodexPollSeconds": 1,
+  "CodexRpcSeconds": 45,
+  "GeminiEnabled": true,
+  "GeminiHome": "",
+  "GeminiUsageSeconds": 60,
+  "QwenEnabled": true,
+  "QwenPort": 8080,
+  "QwenModel": "Qwen",
+  "QwenDevice": "本机",
+  "QwenStartHint": "启动 llama-server 唤醒大小姐",
+  "QwenContextTokens": 262144,
+  "LowIdlePercent": 10,
+  "QuotaWarningPercent": 25,
+  "QwenWarningPercent": 15
+}

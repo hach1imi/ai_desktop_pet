@@ -1,0 +1,30 @@
+# Runtime state, local overrides and old manual snapshots
+/settings.json
+/config.json
+/config.local.json
+/backup-*/
+*.local.*
+*.log
+*.jsonl
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+
+# Local builds and previews
+*.exe
+*.dll
+*.pdb
+*.obj
+bin/
+obj/
+.vs/
+*.suo
+*.user
+*.tmp
+/*.png
+/*.gif
+*.zip
+Thumbs.db
+Desktop.ini
