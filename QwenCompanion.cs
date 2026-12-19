@@ -355,6 +355,7 @@ namespace HakimiDesktopPet
         {
             if (!Config.QwenEnabled || _qwenInFlight) return;
             if (!force && (DateTime.UtcNow - _lastQwenCheck).TotalSeconds < (_qwen.Online ? 2.0 : 3.5)) return;
+            bool firstProbe = _lastQwenCheck == DateTime.MinValue;
             _qwenInFlight = true;
             _lastQwenCheck = DateTime.UtcNow;
 
@@ -441,14 +442,14 @@ namespace HakimiDesktopPet
 
                     if (onlineChanged)
                     {
-                        Dispatcher.BeginInvoke((Action)(() => OnQwenOnlineChanged(ok)));
+                        Dispatcher.BeginInvoke((Action)(() => OnQwenOnlineChanged(ok, firstProbe)));
                     }
                     else if(busyChanged) Dispatcher.BeginInvoke((Action)RefreshUiFromState);
                 }
             });
         }
 
-        private void OnQwenOnlineChanged(bool nowOnline)
+        private void OnQwenOnlineChanged(bool nowOnline, bool firstProbe)
         {
             bool prev = _lastAutoQwenOnline;
             _lastAutoQwenOnline = nowOnline;
@@ -465,6 +466,13 @@ namespace HakimiDesktopPet
                 ArrangePets();
                 RefreshUiFromState();
                 UpdateLayout();
+                // On launch the saved position already belongs to the full layout.
+                // Only a later offline-to-online change should move it or switch focus.
+                if (firstProbe && nowOnline)
+                {
+                    ClampToDesktop();
+                    return;
+                }
                 if (!double.IsNaN(right) && ActualWidth > 0)
                 {
                     Left = right - ActualWidth;
