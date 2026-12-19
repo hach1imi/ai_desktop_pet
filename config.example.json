@@ -14,5 +14,6 @@
   "QwenContextTokens": 262144,
   "LowIdlePercent": 10,
   "QuotaWarningPercent": 25,
-  "QwenWarningPercent": 15
+  "QwenWarningPercent": 15,
+  "TransitionMs": 240
 }

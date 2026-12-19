@@ -378,26 +378,67 @@ namespace HakimiDesktopPet
             return host;
         }
 
-        private void LoadArt(Image image,string file)
+        private BitmapSource DecodeArt(string file)
         {
-            BitmapSource sprite;
-            if(!_art.TryGetValue(file,out sprite))
+            try
             {
-                try
+                using (var stream=System.IO.File.OpenRead(System.IO.Path.Combine(_spritesDir,file)))
                 {
                     var bitmap=new BitmapImage();
                     bitmap.BeginInit();
                     bitmap.CacheOption=BitmapCacheOption.OnLoad;
                     bitmap.DecodePixelHeight=576;
-                    bitmap.UriSource=new Uri(System.IO.Path.Combine(_spritesDir,file));
+                    bitmap.StreamSource=stream;
                     bitmap.EndInit();
                     bitmap.Freeze();
-                    sprite=bitmap;
-                    _art[file]=sprite;
+                    return bitmap;
                 }
-                catch { return; }
             }
-            image.Source=sprite;
+            catch (System.IO.IOException) { return null; }
+            catch (UnauthorizedAccessException) { return null; }
+            catch (NotSupportedException) { return null; }
+            catch (FormatException) { return null; }
+            catch (System.Runtime.InteropServices.COMException) { return null; }
+        }
+
+        private void LoadArt(Image image,string file)
+        {
+            BitmapSource sprite;
+            if (!_art.TryGetValue(file,out sprite))
+            {
+                sprite=DecodeArt(file);
+                if (sprite==null) return;
+                _art[file]=sprite;
+            }
+            if (image.Source!=sprite) image.Source=sprite;
+        }
+
+        // Avoid decoding several large PNGs on the UI thread at the first group action.
+        // The worker only produces frozen bitmaps. The cache belongs to the dispatcher.
+        private void WarmArt()
+        {
+            var pending=new List<string>();
+            for (int i=0;i<PetFiles.Length;i++)
+            {
+                foreach (var pose in new[]{"happy","fond","cheer","empty","working","aba"})
+                {
+                    if (i==2 && pose=="aba") continue;
+                    string name=PetFiles[i]+(i==0 && pose=="working" ? "antigravity" : pose)+".png";
+                    if (!_art.ContainsKey(name)) pending.Add(name);
+                }
+            }
+            System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+            {
+                foreach (string entry in pending)
+                {
+                    if (Dispatcher.HasShutdownStarted) return;
+                    string name=entry;
+                    var sprite=DecodeArt(name);
+                    if (sprite==null) continue;
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Background,
+                        (Action)(() => { if (!_art.ContainsKey(name)) _art[name]=sprite; }));
+                }
+            });
         }
         private string _spokenMood="";
         private string SpeechMood

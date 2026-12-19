@@ -47,6 +47,7 @@
 | `QwenPort`、`QwenContextTokens` | 本机端口 1～65535。上下文优先用服务返回的 `n_ctx`，缺失时用配置值，默认 262144。 |
 | `QwenModel`、`QwenDevice`、`QwenStartHint` | 模型名、设备名和离线提示，仅供显示，不执行命令。 |
 | `LowIdlePercent`、`QuotaWarningPercent`、`QwenWarningPercent` | 5 小时低额度待机、云端余量提醒和本地上下文余量提醒，整数 1～99，默认 10、25 和 15。 |
+| `TransitionMs` | 动作衔接的基础时长，0～500 毫秒，默认 240。摸头和庆祝更轻快，犯困和发呆更舒缓。设为 0 可关闭衔接，保留原本的漂浮和翻身。 |
 
 配置错误会在右键菜单提示。JSON 无法解析时暂停三路同步。窗口位置、显示偏好、摸头计数、最近的 Gemini 额度缓存在程序自动管理的 `settings.json` 中，与本机配置分开。
 

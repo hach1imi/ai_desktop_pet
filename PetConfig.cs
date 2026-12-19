@@ -15,6 +15,7 @@ namespace HakimiDesktopPet
         public readonly bool CodexEnabled, GeminiEnabled, QwenEnabled;
         public readonly string CodexHome, GeminiHome, QwenModel, QwenDevice, QwenStartHint;
         public readonly int CodexPollSeconds, CodexRpcSeconds, GeminiUsageSeconds;
+        public readonly int TransitionMs;
         public readonly int QwenPort, QwenContextTokens, LowIdlePercent, QuotaWarningPercent, QwenWarningPercent;
         public string QwenEndpoint { get { return "127.0.0.1:" + QwenPort; } }
         public string Warning { get; private set; }
@@ -67,6 +68,7 @@ namespace HakimiDesktopPet
             LowIdlePercent = Number("LowIdlePercent", 10, 1, 99);
             QuotaWarningPercent = Number("QuotaWarningPercent", 25, 1, 99);
             QwenWarningPercent = Number("QwenWarningPercent", 15, 1, 99);
+            TransitionMs = Number("TransitionMs", 240, 0, 500);
             if (values.Count > 0) errors.Add("未知字段");
             if (errors.Count > 0) Warning = "请检查本地配置 · " + string.Join("、", errors);
         }

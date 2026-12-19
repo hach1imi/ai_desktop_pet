@@ -17,7 +17,7 @@ echo Compiling HakimiPet.exe ...
   /r:System.Drawing.dll ^
   /r:System.Windows.Forms.dll ^
   /r:System.Web.Extensions.dll ^
-  "%DIR%HakimiPet.cs" "%DIR%Companions.cs" "%DIR%CodexFeed.cs" "%DIR%QwenCompanion.cs" "%DIR%Motion.cs" "%DIR%PetConfig.cs"
+  "%DIR%HakimiPet.cs" "%DIR%Companions.cs" "%DIR%CodexFeed.cs" "%DIR%QwenCompanion.cs" "%DIR%Motion.cs" "%DIR%Transitions.cs" "%DIR%PetConfig.cs"
 
 if errorlevel 1 (
   echo [ERROR] Build failed!

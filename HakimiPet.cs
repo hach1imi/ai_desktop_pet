@@ -1475,6 +1475,7 @@ namespace HakimiDesktopPet
             TriggerQwenCheck();
             TriggerAgyRefresh(true);
             RefreshUiFromState();
+            if (string.IsNullOrEmpty(_dumpPreviewPath)) WarmArt();
 
             // Only the local Codex log needs a faster cadence.
             var codexTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Config.CodexPollSeconds) };
@@ -1570,23 +1571,21 @@ namespace HakimiDesktopPet
             {
                 _lastTurnTick = now;
                 _airborne = true;
-                _petSquishTransform.CenterX = _petTiltTransform.CenterX = 91;
-                _petSquishTransform.CenterY = _petTiltTransform.CenterY = 91;
-                const string sprite = "hakimi_antigravity.png";
-                LoadArt(_hakimiImage, sprite);
-                if (!_art.ContainsKey(sprite)) LoadArt(_hakimiImage, "hakimi_working.png");
                 return;
             }
-            // Finish the return roll in the flight pose. Never turn the depleted face upside down.
-            if (_airborne && _turnPhase > 0 && next != "aba" && (_mode == "live" || _mode=="cheer"))
+            if (!_airborne) return;
+            // Quotas change immediately. Keep the drawing board until we're upright,
+            // including on a manual switch out of the preview.
+            if (_turnPhase > 0 && _slots[0].Visibility == Visibility.Visible &&
+                (Config.TransitionMs > 0 || (next != "aba" && (_mode == "live" || _mode == "cheer"))))
             {
                 _lastTurnTick = now;
                 return;
             }
-            LandHakimi();
+            LandHakimi(now);
         }
 
-        private void LandHakimi()
+        private void LandHakimi(double now)
         {
             _airborne = false;
             _turnPhase = 0;
@@ -1596,10 +1595,16 @@ namespace HakimiDesktopPet
             _petTiltTransform.Angle = 0;
             _petFloatTransform.X = _petFloatTransform.Y = 0;
             _flightScale.ScaleX = _flightScale.ScaleY = 1;
-            _acts[0].Sprite="";
-            if (_acts[0].Mood == _currentMood)
+            var actor = _acts[0];
+            if (actor.Mood == _currentMood)
             {
-                ApplyPose(0);
+                // A delayed frame or a partial roll should never eat the celebration jump.
+                if (actor.Pose != "")
+                {
+                    actor.End = now + (actor.End - actor.Start);
+                    actor.Start = now;
+                }
+                ApplyPose(0, now, true);
                 if(FocusedIndex==0) SyncLine();
             }
         }
@@ -1610,16 +1615,21 @@ namespace HakimiDesktopPet
             double dt = Math.Max(0, t - _lastTurnTick);
             _lastTurnTick = t;
             bool working = _currentMood == "working";
-            _turnPhase = Math.Max(0, Math.Min(1, _turnPhase + (working ? dt / .80 : -dt / .60)));
-            if (!working && _turnPhase <= 0) { LandHakimi(); return; }
+            double descent = _currentMood == "aba" ? .28 : .60;
+            _turnPhase = Math.Max(0, Math.Min(1, _turnPhase + (working ? dt / .80 : -dt / descent)));
+            if (!working && _turnPhase <= 0) { LandHakimi(t); return; }
 
-            double u = _turnPhase * _turnPhase * (3 - 2 * _turnPhase);
+            double u = Ease(_turnPhase);
             double arc = Math.Sin(Math.PI * u);
-            // Pull in for the turn, then drift head-down. Only the character's image rotates.
-            _flightScale.ScaleX = _flightScale.ScaleY = .95 - .13 * arc;
+            // Move the pivot off the feet before the roll, then return to the same baseline.
+            double pivot = Ease(_turnPhase * 4);
+            _petSquishTransform.CenterX = _petTiltTransform.CenterX = 93 - 2*pivot;
+            _petSquishTransform.CenterY = 175 - 84*pivot;
+            _petTiltTransform.CenterY = 120 - 29*pivot;
+            _flightScale.ScaleX = _flightScale.ScaleY = 1 - .05 * u - .13 * arc;
             _petTiltTransform.Angle = u * (169 + 6 * Math.Sin(t * 1.44));
             _petFloatTransform.X = u * 2.5 * Math.Sin(t * 1.13);
-            _petFloatTransform.Y = 4 - 3 * arc + 6 * Math.Sin(t * 1.92) * u;
+            _petFloatTransform.Y = (4 + 6 * Math.Sin(t * 1.92)) * u - 3 * arc;
             _bowlRotate.Angle = 0;
             _sparkBadge.Opacity = .75 + .25 * Math.Cos(t * 4.8);
         }
@@ -1722,6 +1732,11 @@ namespace HakimiDesktopPet
 
         private void RefreshUiFromState()
         {
+            RefreshUiFromState(_animClock.Elapsed.TotalSeconds);
+        }
+
+        private void RefreshUiFromState(double motionTime)
+        {
             string model, agentStatus, lastTool, quotaSource, weeklyIso, shortIso;
             long ctxUsed, ctxLimit;
             int steps, tps, weeklyPct, shortPct;
@@ -1779,7 +1794,7 @@ namespace HakimiDesktopPet
             bool qEffBusy = previewQwen ? _mode == "working" : qBusy;
             int qCtxRemPct = qCtxLimit > 0 ? Math.Max(0, Math.Min(100, (int)Math.Round(100.0 * (1.0 - (double)qCtxUsed / qCtxLimit)))) : 100;
 
-            SetHakimiMood(CloudMood(shortPct, weeklyPct, agentStatus=="working"), _animClock.Elapsed.TotalSeconds);
+            SetHakimiMood(CloudMood(shortPct, weeklyPct, agentStatus=="working"), motionTime);
             _dragonMood=CloudMood(five, week, c.Busy);
             _qwenMood=!qEffOnline?"empty":qEffBusy?"working":qCtxRemPct<=Config.QwenWarningPercent?"hungry":"happy";
 
@@ -1815,7 +1830,6 @@ namespace HakimiDesktopPet
             {
                 RenderTeaCup(qEffOnline, qEffBusy, qCtxRemPct);
             }
-            double motionTime = _animClock.Elapsed.TotalSeconds;
             Observe(0, _currentMood, motionTime);
             Observe(1, _dragonMood, motionTime);
             Observe(2, _qwenMood, motionTime);
