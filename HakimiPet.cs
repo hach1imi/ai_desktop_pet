@@ -1959,6 +1959,9 @@ namespace HakimiDesktopPet
                         StandardOutputEncoding = Encoding.UTF8,
                         StandardErrorEncoding = Encoding.UTF8
                     };
+                    // On Windows agy's updater can spawn a visible console even with
+                    // CreateNoWindow. Suppress updates only for this quota query.
+                    psi.EnvironmentVariables["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
                     using (Process p = Process.Start(psi))
                     {
                         p.BeginErrorReadLine();

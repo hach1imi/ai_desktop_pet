@@ -53,7 +53,7 @@
 
 ## 数据来自哪里
 
-- **Gemini** 从本机 Antigravity 会话日志提取状态，调用已安装的 `agy usage --json` 查询额度。
+- **Gemini** 从本机 Antigravity 会话日志提取状态，调用已安装的 `agy usage --json` 查询额度。桌宠仅为本次查询设置 `AGY_CLI_DISABLE_AUTO_UPDATE=true`，避免后台更新弹出终端并抢走焦点。手动运行 `agy` 时仍沿用你的更新设置。
 - **Codex** 读取本机 `sessions` 下的用量和任务事件，通过 `codex app-server` 的 `account/rateLimits/read` 补充额度。这里展示的是 Codex 用量。ChatGPT 网页消息次数和 API 余额不在统计范围内。
 - **Qwen** 只向 `127.0.0.1` 上的 llama-server 查询 `/health` 和 `/slots`。不启动模型，也不向模型发送对话。
 
