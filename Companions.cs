@@ -17,6 +17,7 @@ namespace HakimiDesktopPet
         private const string Jade = "#75EBD2", Iris = "#C2A9FF";
         private static readonly Dictionary<string,string[]> DragonLines = new Dictionary<string,string[]> {
             {"fond",new[]{"摸到龙角啦，星星也跟着亮了一下。","靠近点，分你一小片星光。","再摸两下，尾巴就藏不住了……"}},
+            {"shy",new[]{"呜哇——角、角很敏感的啦！","别一直戳龙角呀，星星都要掉下来了……","好痒好痒，尾巴快藏不住了啦！","再、再摸龙角，我就用翅膀遮脸了哦！"}},
             {"cheer",new[]{"合上小电脑，送你一颗金星！","伸伸翅膀，陪我看一会儿星星吧。"}},
             {"happy",new[]{"星星收好啦，今天一起做点什么？","摸角可以，别碰掉我的星星哦。","哈基米管小鱼干，我管星星。","下一座存档点，会藏在哪里呢？"}},
             {"working",new[]{"正在写代码，尾巴借我当个支架。","键盘有点小，龙爪刚刚好。","小鱼干归她，这颗星星留给你。","嘘，灵感刚刚落在龙角上。"}},
@@ -47,7 +48,12 @@ namespace HakimiDesktopPet
         private Image _dragon;
         private Grid _dragonHost;
         private FrameworkElement _bowl, _star;
-        private TextBlock _starText, _dragonMark;
+        private TextBlock _starText, _dragonMark, _starTagText;
+        private Border _starLiquid, _starTagBorder;
+        private readonly List<UIElement> _jarStars = new List<UIElement>();
+        private readonly TranslateTransform _jarFloat = new TranslateTransform();
+        private readonly ScaleTransform _starScale = new ScaleTransform(1, 1, 49, 58);
+        private int _lastStarRenderKey = -999;
         private TranslateTransform _drift = new TranslateTransform();
         private ScaleTransform _bounce = new ScaleTransform(1,1,93,161);
         private Canvas _dragonFx;
@@ -241,6 +247,8 @@ namespace HakimiDesktopPet
         }
         private void ArrangePets()
         {
+            _wishAt=-100;
+            _wishTaps=0;
             bool pair = DisplayPair;
             bool showQwen = IsQwenVisible;
             bool trio = pair && showQwen;
@@ -259,22 +267,16 @@ namespace HakimiDesktopPet
 
             // Rations visibility & placement
             _bowl.Visibility = pair || activeIdx == 0 ? Visibility.Visible : Visibility.Collapsed;
-            _star.Visibility = (pair && !trio) || (!pair && activeIdx == 1) ? Visibility.Visible : Visibility.Collapsed;
+            PositionJar(false);
             _teaCup.Visibility = trio || (!pair && activeIdx == 2) ? Visibility.Visible : Visibility.Collapsed;
 
             Grid.SetColumn(_bowl, 0);
-            Grid.SetColumn(_star, pair ? 4 : 0);
             Grid.SetColumn(_teaCup, pair ? 5 : 0);
 
             _bowl.Margin = new Thickness(0, 0, trio ? -20 : (pair ? -26 : -6), pair ? 7 : 12);
-            _star.Margin = pair ? new Thickness(-18, 0, 0, 7) : new Thickness(0);
             _teaCup.Margin = trio ? new Thickness(-14, 0, 0, 7) : new Thickness(0, 0, -4, 12);
 
-            _speechTail.Margin = new Thickness(pair ? 0 : 82, -1, 0, 0);
-            double bubbleShift = 0;
-            if (trio) bubbleShift = activeIdx == 0 ? -156 : (activeIdx == 2 ? 156 : 0);
-            else if (pair) bubbleShift = activeIdx == 1 ? 88 : -88;
-            _bubbleHost.RenderTransform = new TranslateTransform(bubbleShift, 0);
+            PositionBubble();
 
             for(int i=0;i<3;i++)
             {
@@ -302,6 +304,31 @@ namespace HakimiDesktopPet
                 ? new LinearGradientBrush(Hex("#4D8FF8"), Hex(PorcelainGold), 0)
                 : new LinearGradientBrush(Hex(activeIdx==1 ? "#41B4C8" : "#9979FF"), Hex(activeIdx==1 ? Jade : "#89D3FF"), 0);
         }
+        private void PositionBubble()
+        {
+            int speaker = _extraSpeaker < 0 ? FocusedIndex : _extraSpeaker;
+            bool pair = DisplayPair;
+            _speechTail.Margin = new Thickness(pair ? 0 : 82, -1, 0, 0);
+            _bubbleShift.X = !pair ? 0 : IsQwenVisible ? (speaker-1)*156 : (speaker==1 ? 88 : -88);
+        }
+
+        // Float a miniature of the real jar in the gap without adding a grid column.
+        private void PositionJar(bool peek)
+        {
+            bool pair=DisplayPair, trio=pair && IsQwenVisible;
+            peek = peek && trio;
+            _jarPeeking = peek;
+            _star.Visibility = (peek || (pair ? !trio : FocusedIndex==1)) ? Visibility.Visible : Visibility.Collapsed;
+            Grid.SetColumn(_star, peek ? 1 : pair ? 4 : 0);
+            Grid.SetColumnSpan(_star, peek ? 2 : 1);
+            Panel.SetZIndex(_star, peek ? 10 : 0);
+            _star.Margin = peek ? new Thickness(0,0,0,35) : pair ? new Thickness(-18,0,0,7) : new Thickness(0);
+            _star.RenderTransformOrigin = new Point(.5,1);
+            _star.RenderTransform = peek ? _peekScale : Transform.Identity;
+        }
+        private readonly ScaleTransform _peekScale = new ScaleTransform(.52,.52);
+        private bool _jarPeeking;
+
         private void Watch(UIElement el)
         {
             el.MouseEnter+=(s,e)=>{_isHoveringActor=true; UpdateHudVisibility();};
@@ -325,34 +352,240 @@ namespace HakimiDesktopPet
             _tags[n].Foreground=BrushOf(n==0?Iris:n==1?Jade:Azure);
             _tags[n].FontSize=11;
             _tags[n].FontWeight=FontWeights.SemiBold;
-            AttachDragAndClick(tag,"bowl");
+            // A nameplate is also the prop shortcut when the jar is hidden in trio mode.
+            AttachDragAndClick(tag,n==1?"star":n==2?"tea":"bowl");
+            if(n==1) tag.ToolTip="点击切换面板，连点三次向 Astra 许愿";
             Watch(tag);
             slot.Children.Add(tag);
             return slot;
         }
         private FrameworkElement StarDial()
         {
-            var dial=new Grid {Width=116,Height=122,VerticalAlignment=VerticalAlignment.Bottom,Cursor=Cursors.Hand,
-                ToolTip="Codex 两档额度中的较低值 · 点击收起或固定面板"};
-            var face=new Grid {Width=90,Height=90,Margin=new Thickness(0,0,0,18)};
-            face.Children.Add(new Ellipse {Fill=new RadialGradientBrush(Hex("#21484C"),Hex("#171832")),Stroke=BrushOf("#83ECE0"),StrokeThickness=2});
-            face.Children.Add(new Ellipse {Margin=new Thickness(6),Stroke=BrushOf("#68C9FBEB"),StrokeDashArray=new DoubleCollection{1,3}});
-            var inner=new StackPanel {VerticalAlignment=VerticalAlignment.Center,HorizontalAlignment=HorizontalAlignment.Center};
-            var spark=Label("✦",18,"#FFE3A6",true);
-            spark.HorizontalAlignment=HorizontalAlignment.Center;
-            inner.Children.Add(spark);
-            _starText=Label("—",18,Jade,true);
-            inner.Children.Add(_starText);
-            face.Children.Add(inner);
-            dial.Children.Add(face);
-            var tag=MakeMiniChip("星晶余量",dial.ToolTip.ToString());
-            tag.Background=BrushOf("#F015172A");
-            tag.VerticalAlignment=VerticalAlignment.Bottom;
-            tag.HorizontalAlignment=HorizontalAlignment.Center;
-            dial.Children.Add(tag);
-            AttachDragAndClick(dial,"bowl");
-            Watch(dial);
-            return dial;
+            var wrap = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                VerticalAlignment = VerticalAlignment.Bottom,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Margin = new Thickness(0, 0, 0, 7),
+                Cursor = Cursors.Hand,
+                Background = Brushes.Transparent,
+                ToolTip = "星晶许愿瓶 · 点击切换面板，连点三次向 Astra 许愿"
+            };
+
+            var c = new Canvas
+            {
+                Width = 98,
+                Height = 104,
+                RenderTransform = _starScale,
+                Effect = new DropShadowEffect
+                {
+                    Color = Colors.Black,
+                    BlurRadius = 14,
+                    ShadowDepth = 4,
+                    Opacity = 0.54
+                }
+            };
+
+            // Soft ground shadow
+            var sh = new Ellipse { Width = 64, Height = 10, Fill = BrushOf("#70060412") };
+            Canvas.SetLeft(sh, 17);
+            Canvas.SetTop(sh, 91);
+            c.Children.Add(sh);
+
+            // Decorative antique-gold mini dragon-wing clasps embracing the crystal jar
+            var wingBrush = new LinearGradientBrush(Hex("#FFF0B8"), Hex("#C8923A"), 90.0);
+            wingBrush.Freeze();
+            var wingStroke = BrushOf("#5A3C18");
+            var leftWing = new Path
+            {
+                Data = Geometry.Parse("M 24,58 C 11,50 7,61 12,68 C 8,70 11,78 21,76 C 17,81 21,85 28,81 Z"),
+                Fill = wingBrush, Stroke = wingStroke, StrokeThickness = 1.1, StrokeLineJoin = PenLineJoin.Round
+            };
+            var rightWing = new Path
+            {
+                Data = Geometry.Parse("M 74,58 C 87,50 91,61 86,68 C 90,70 87,78 77,76 C 81,81 77,85 70,81 Z"),
+                Fill = wingBrush, Stroke = wingStroke, StrokeThickness = 1.1, StrokeLineJoin = PenLineJoin.Round
+            };
+            c.Children.Add(leftWing);
+            c.Children.Add(rightWing);
+
+            // Faceted translucent star-crystal wish jar body
+            var jarClip = new Border
+            {
+                Width = 54,
+                Height = 60,
+                CornerRadius = new CornerRadius(15, 15, 22, 22),
+                Background = new LinearGradientBrush(Hex("#D4182040"), Hex("#E610152B"), 90.0),
+                BorderBrush = BrushOf("#9BECE0"),
+                BorderThickness = new Thickness(1.8),
+                ClipToBounds = true
+            };
+            var jarInner = new Grid();
+
+            // Dynamic stardust nebula liquid fill anchored to bottom
+            _starLiquid = new Border
+            {
+                VerticalAlignment = VerticalAlignment.Bottom,
+                Height = 36,
+                Background = new LinearGradientBrush(Hex("#75EBD2"), Hex("#1E5968"), 90.0)
+            };
+            jarInner.Children.Add(_starLiquid);
+
+            // Floating luminous 4-pointed crystal stars inside the jar
+            var starsLayer = new Canvas { Width = 50, Height = 56, IsHitTestVisible = false, RenderTransform = _jarFloat };
+            double[,] starPts = new double[,]
+            {
+                { 10, 38, 11 }, { 25, 41, 13 }, { 37, 36, 10 },
+                { 15, 25, 12 }, { 31, 24, 11 }, { 21, 13, 13 }, { 34, 12, 9 }
+            };
+            string[] starFills = { "#C9FFF6", "#FFE9A3", "#E6D6FF", "#FFE9A3", "#A8F5E6", "#FFF5C8", "#D9C6FF" };
+            string[] starEdges = { "#2994A6", "#B67C2E", "#7E5EB5", "#B67C2E", "#2A8E9E", "#BA8232", "#7E5EB5" };
+            _jarStars.Clear();
+            for (int i = 0; i < starPts.GetLength(0); i++)
+            {
+                double sz = starPts[i, 2];
+                var starPath = new Path
+                {
+                    Data = Geometry.Parse("M 10,0 Q 11,8 19,10 Q 11,12 10,20 Q 8,12 1,10 Q 8,8 10,0 Z"),
+                    Width = sz, Height = sz, Stretch = Stretch.Uniform,
+                    Fill = BrushOf(starFills[i]), Stroke = BrushOf(starEdges[i]), StrokeThickness = 0.8
+                };
+                Canvas.SetLeft(starPath, starPts[i, 0]);
+                Canvas.SetTop(starPath, starPts[i, 1]);
+                starsLayer.Children.Add(starPath);
+                _jarStars.Add(starPath);
+            }
+            jarInner.Children.Add(starsLayer);
+
+            // Subtle glass specular gleam on the left curve
+            var gleam = new Border
+            {
+                Width = 6, Height = 34, CornerRadius = new CornerRadius(3),
+                Background = BrushOf("#36FFFFFF"),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(5, 8, 0, 0),
+                IsHitTestVisible = false
+            };
+            jarInner.Children.Add(gleam);
+
+            // Crisp percentage readout centered inside the jar
+            _starText = new TextBlock
+            {
+                Text = "—",
+                FontSize = 14,
+                FontWeight = FontWeights.ExtraBold,
+                Foreground = BrushOf("#FFFDF4"),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 6, 0, 0),
+                Effect = new DropShadowEffect { Color = Hex("#090C1E"), BlurRadius = 5, ShadowDepth = 1, Opacity = 0.95 }
+            };
+            jarInner.Children.Add(_starText);
+            jarClip.Child = jarInner;
+            Canvas.SetLeft(jarClip, 22);
+            Canvas.SetTop(jarClip, 33);
+            c.Children.Add(jarClip);
+
+            // Gilded neck collar & glass rim
+            var neck = new Border
+            {
+                Width = 30, Height = 10, CornerRadius = new CornerRadius(4),
+                Background = wingBrush, BorderBrush = wingStroke, BorderThickness = new Thickness(1.2)
+            };
+            Canvas.SetLeft(neck, 34);
+            Canvas.SetTop(neck, 25);
+            c.Children.Add(neck);
+
+            // Cork stopper & golden crescent finial on top
+            var cork = new Border
+            {
+                Width = 20, Height = 9, CornerRadius = new CornerRadius(4, 4, 2, 2),
+                Background = new LinearGradientBrush(Hex("#E8C58E"), Hex("#A87946"), 90.0),
+                BorderBrush = wingStroke, BorderThickness = new Thickness(1)
+            };
+            Canvas.SetLeft(cork, 39);
+            Canvas.SetTop(cork, 18);
+            c.Children.Add(cork);
+
+            var finial = new Path
+            {
+                Data = Geometry.Parse("M 49,4 C 43,4 39,9 41,15 C 43,19 50,20 55,17 C 49,17 46,13 47,9 C 48,6 50,5 53,5 C 51,4 50,4 49,4 Z"),
+                Fill = BrushOf("#FFF1B5"), Stroke = BrushOf("#8D5D1E"), StrokeThickness = 1.0, StrokeLineJoin = PenLineJoin.Round
+            };
+            c.Children.Add(finial);
+
+            // Tiny glowing star charm hanging from the gilded collar
+            var charm = new Path
+            {
+                Data = Geometry.Parse("M 49,29 Q 50,33 54,34 Q 50,35 49,39 Q 48,35 44,34 Q 48,33 49,29 Z"),
+                Fill = BrushOf("#C5FFF9"), Stroke = BrushOf("#2A8E9E"), StrokeThickness = 0.9
+            };
+            c.Children.Add(charm);
+
+            wrap.Children.Add(c);
+
+            _starTagBorder = MakeMiniChip("星晶瓶", wrap.ToolTip.ToString());
+            _starTagBorder.Background = BrushOf("#F015172A");
+            _starTagBorder.BorderBrush = BrushOf("#558CE8DA");
+            _starTagBorder.HorizontalAlignment = HorizontalAlignment.Center;
+            _starTagBorder.Margin = new Thickness(0, -2, 0, 0);
+            _starTagText = (TextBlock)_starTagBorder.Child;
+            _starTagText.Foreground = BrushOf(Jade);
+            wrap.Children.Add(_starTagBorder);
+
+            AttachDragAndClick(wrap, "star");
+            Watch(wrap);
+            return wrap;
+        }
+
+        private void RenderStarJar(int stars)
+        {
+            _starText.Text = Pct(stars);
+            int clamped = Math.Max(0, Math.Min(100, stars));
+            int renderKey = stars < 0 ? -1 : clamped;
+            if (renderKey == _lastStarRenderKey) return;
+            _lastStarRenderKey = renderKey;
+
+            if (stars < 0)
+            {
+                _starLiquid.Height = 10;
+                _starLiquid.Background = new LinearGradientBrush(Hex("#443D66"), Hex("#201E38"), 90.0);
+                foreach (var s in _jarStars) s.Opacity = 0.16;
+                _starTagText.Text = "待同步";
+                _starTagText.Foreground = BrushOf(Iris);
+                return;
+            }
+
+            bool low = clamped <= Config.QuotaWarningPercent;
+            _starLiquid.Height = clamped == 0 ? 4 : Math.Max(10, 48.0 * clamped / 100.0);
+            _starLiquid.Background = clamped == 0
+                ? new LinearGradientBrush(Hex("#3A3656"), Hex("#1E1C33"), 90.0)
+                : low
+                    ? new LinearGradientBrush(Hex("#FFCC78"), Hex("#C84E5A"), 90.0)
+                    : new LinearGradientBrush(Hex("#75EBD2"), Hex("#1E5B6B"), 90.0);
+
+            int lit = clamped == 0 ? 0 : Math.Min(_jarStars.Count, (int)Math.Ceiling(clamped * _jarStars.Count / 100.0));
+            for (int i = 0; i < _jarStars.Count; i++)
+            {
+                _jarStars[i].Opacity = i < lit ? 0.96 : 0.08;
+            }
+
+            if (clamped == 0)
+            {
+                _starTagText.Text = "星光耗尽";
+                _starTagText.Foreground = BrushOf("#FF8A80");
+            }
+            else if (low)
+            {
+                _starTagText.Text = "星光告急";
+                _starTagText.Foreground = BrushOf("#FFCC78");
+            }
+            else
+            {
+                _starTagText.Text = "星晶瓶";
+                _starTagText.Foreground = BrushOf(Jade);
+            }
         }
         private Grid MakeDragon()
         {
@@ -401,16 +634,28 @@ namespace HakimiDesktopPet
             catch (System.Runtime.InteropServices.COMException) { return null; }
         }
 
-        private void LoadArt(Image image,string file)
+        private readonly HashSet<string> _missingArt = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        private BitmapSource TryArt(string file)
         {
             BitmapSource sprite;
-            if (!_art.TryGetValue(file,out sprite))
+            if (_art.TryGetValue(file, out sprite)) return sprite;
+            if (_missingArt.Contains(file)) return null;
+            sprite = DecodeArt(file);
+            if (sprite == null)
             {
-                sprite=DecodeArt(file);
-                if (sprite==null) return;
-                _art[file]=sprite;
+                _missingArt.Add(file);
+                return null;
             }
-            if (image.Source!=sprite) image.Source=sprite;
+            _art[file] = sprite;
+            return sprite;
+        }
+
+        private void LoadArt(Image image,string file)
+        {
+            BitmapSource sprite = TryArt(file);
+            if (sprite == null) return;
+            if (image.Source != sprite) image.Source = sprite;
         }
 
         // Avoid decoding several large PNGs on the UI thread at the first group action.
@@ -418,16 +663,32 @@ namespace HakimiDesktopPet
         private void WarmArt()
         {
             var pending=new List<string>();
+            var queued=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int i=0;i<PetFiles.Length;i++)
             {
-                foreach (var pose in new[]{"happy","fond","look_left","look_right","cheer","empty","working","aba"})
+                foreach (var pose in new[]{"happy","fond","look_left","look_right","cheer","empty","working","aba","hiss","shy","huff"})
                 {
                     if ((i==0 && pose=="look_left") || (i==2 && pose=="look_right")) continue;
                     if (i==2 && pose=="aba") continue;
+                    if ((pose=="hiss" && i!=0) || (pose=="shy" && i!=1) || (pose=="huff" && i!=2)) continue;
                     string name=PetFiles[i]+(i==0 && pose=="working" ? "antigravity" : pose)+".png";
-                    if (!_art.ContainsKey(name)) pending.Add(name);
+                    if (!_art.ContainsKey(name) && queued.Add(name)) pending.Add(name);
                 }
             }
+            // Also warm optional blink, loop (*_f2.png), and transition (*_t_*.png) frames.
+            try
+            {
+                foreach (string full in System.IO.Directory.GetFiles(_spritesDir, "*.png"))
+                {
+                    string name = System.IO.Path.GetFileName(full);
+                    bool isPet = name.StartsWith("hakimi_", StringComparison.OrdinalIgnoreCase)
+                        || name.StartsWith("astra_", StringComparison.OrdinalIgnoreCase)
+                        || name.StartsWith("qwen_", StringComparison.OrdinalIgnoreCase);
+                    if (isPet && !_art.ContainsKey(name) && queued.Add(name)) pending.Add(name);
+                }
+            }
+            catch (System.IO.IOException) { }
+            catch (UnauthorizedAccessException) { }
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
                 foreach (string entry in pending)

@@ -3,6 +3,7 @@
 /config.json
 /config.local.json
 /backup-*/
+/.build-*/
 *.local.*
 *.log
 *.jsonl

@@ -36,8 +36,20 @@ namespace HakimiDesktopPet
             private Point eyes;
             private Vector origin;
             private Posture last, speed, from, tangent;
-            private double lastTime, start, duration, dip, fadeStart, fadeLength, travel;
+            private double lastTime, start, duration, dip, fadeStart, fadeLength, travel, midEnd;
+            private ImageSource midFrame, finalFrame;
             private bool ready;
+
+            public bool IsTransitioning(double now)
+            {
+                return midFrame != null || back.Source != null;
+            }
+
+            public void SwapFrame(ImageSource frame)
+            {
+                if (frame == null || midFrame != null || back.Source != null) return;
+                if (front.Source != frame) front.Source = frame;
+            }
 
             // Eye midpoints in the original 182/184-unit artwork boxes. For instance,
             // Qwen's head moves up and to the right as she unfurls her fan.
@@ -48,17 +60,20 @@ namespace HakimiDesktopPet
                     if (pose=="cheer") return new Point(92,79);
                     if (pose=="antigravity") return new Point(94,82);
                     if (pose=="aba") return new Point(92,82);
+                    if (pose=="hiss") return new Point(73,94);
                     return new Point(92,85);
                 }
                 if (index==1)
                 {
                     if (pose=="cheer") return new Point(93,73);
+                    if (pose=="shy") return new Point(92,90);
                     if (pose=="working") return new Point(91,89);
                     if (pose=="empty") return new Point(90,87);
                     if (pose=="aba") return new Point(90,79);
                     return new Point(92,84);
                 }
                 if (pose=="cheer") return new Point(106,71);
+                if (pose=="huff") return new Point(90,82);
                 if (pose=="fond") return new Point(93,75);
                 if (pose=="working") return new Point(91,89);
                 if (pose=="empty") return new Point(92,87);
@@ -98,6 +113,8 @@ namespace HakimiDesktopPet
                 ready = false;
                 duration = 0;
                 travel = 0;
+                midFrame = null;
+                finalFrame = null;
                 anchor.X = anchor.Y = 0;
                 FinishFade();
             }
@@ -120,8 +137,10 @@ namespace HakimiDesktopPet
                 dip = 0;
             }
 
-            public void Begin(double now, ImageSource previous, string key, string action, bool visible, bool landing)
+            public void Begin(double now, ImageSource previous, string key, string action, bool visible, bool landing, ImageSource mid=null, double midDuration=0)
             {
+                midFrame = null;
+                finalFrame = null;
                 Point next = Eyes(key);
                 Vector delta = next - eyes;
                 eyes = next;
@@ -136,9 +155,10 @@ namespace HakimiDesktopPet
                 tangent = speed;
                 start = now;
                 bool soft = action == "lowIdle" || action == "empty" || action == "aba";
+                bool snap = action == "hiss" || action == "shy" || action == "huff";
                 bool quick = action == "fond" || action == "cheer" || action == "look_left" || action == "look_right";
-                duration = Config.TransitionMs * .001 * (soft ? 1.35 : quick ? .72 : 1);
-                dip = landing ? 2.6 : soft ? 1.9 : action == "working" ? 2.1 : quick ? .8 : -1.2;
+                duration = Config.TransitionMs * .001 * (soft ? 1.35 : snap ? .65 : quick ? .72 : 1);
+                dip = landing ? 2.6 : action == "hiss" ? 3.8 : action == "shy" ? 2.4 : action == "huff" ? -1.8 : soft ? 1.9 : action == "working" ? 2.1 : quick ? .8 : -1.2;
 
                 if (previous == front.Source || previous == null) return;
                 // Move the two images as a unit. At t=0 the new eyes coincide with the
@@ -150,6 +170,23 @@ namespace HakimiDesktopPet
                 difference.X = delta.X + (retain ? difference.X : 0);
                 difference.Y = delta.Y + (retain ? difference.Y : 0);
                 if (!retain) back.Source = previous;
+
+                if (mid != null && midDuration > 0 && front.Source != null && mid != front.Source)
+                {
+                    finalFrame = front.Source;
+                    midFrame = mid;
+                    midEnd = now + midDuration;
+                    front.Source = mid;
+                    fadeLength = Math.Min(.045, midDuration * .5);
+                    fadeStart = now;
+                    travel = Math.Min(.25, Math.Max(duration, midDuration + .08));
+                    back.Visibility = Visibility.Visible;
+                    front.OpacityMask = reveal;
+                    back.OpacityMask = retire;
+                    Fade(now);
+                    return;
+                }
+
                 fadeLength = Math.Min(.18, duration * .70);
                 fadeStart = now;
                 travel = Math.Min(.25,duration);
@@ -164,10 +201,28 @@ namespace HakimiDesktopPet
             {
                 if (travel>0)
                 {
-                    double pos = 1-Ease((now-fadeStart)/travel);
+                    double pos = 1-Ease((now-start)/travel);
                     anchor.X = origin.X*pos;
                     anchor.Y = origin.Y*pos;
                     if (pos==0) travel=0;
+                }
+                if (midFrame != null && now >= midEnd)
+                {
+                    var prevMid = midFrame;
+                    var dest = finalFrame;
+                    midFrame = null;
+                    finalFrame = null;
+                    if (dest != null)
+                    {
+                        back.Source = prevMid;
+                        front.Source = dest;
+                        difference.X = difference.Y = 0;
+                        fadeStart = now;
+                        fadeLength = .075;
+                        back.Visibility = Visibility.Visible;
+                        front.OpacityMask = reveal;
+                        back.OpacityMask = retire;
+                    }
                 }
                 if (back.Source == null) return;
                 double p = (now - fadeStart) / fadeLength;

@@ -23,6 +23,7 @@ namespace HakimiDesktopPet
         private static readonly Dictionary<string, string[]> QwenLines = new Dictionary<string, string[]>
         {
             {"fond",new[]{"唔……这颗珍珠好嚼，准你再摸一下。","小声点，别让隔壁两只听见我吸奶茶。","扇子先搁下，喝一口再说。"}},
+            {"huff",new[]{"哼，本小姐才不稀罕呢，全糖奶茶自己喝！","当着本小姐的面偏心隔壁，这笔账先记在折扇上。","摇扇降温中……某人眼里好像没有本小姐呢。","哼！再不来哄本小姐，下次代码审查可要加倍严厉了哦。"}},
             {"cheer",new[]{"啪！长卷收好，折扇开场。","笔搁下了，轮到本小姐请茶了！"}},
             {
                 "happy", new[]
@@ -84,6 +85,8 @@ namespace HakimiDesktopPet
         private TextBlock _teaPctText;
         private Border _teaTagBorder;
         private TextBlock _teaTagText;
+        private readonly ScaleTransform _teaScale = new ScaleTransform(1, 1, 48, 58);
+        private double _teaBaseHeight = 46;
 
         private bool IsQwenVisible
         {
@@ -170,6 +173,7 @@ namespace HakimiDesktopPet
             {
                 Width = 96,
                 Height = 104,
+                RenderTransform = _teaScale,
                 Effect = new DropShadowEffect
                 {
                     Color = Colors.Black,
@@ -306,7 +310,7 @@ namespace HakimiDesktopPet
             _teaTagBorder.Child = _teaTagText;
             wrap.Children.Add(_teaTagBorder);
 
-            AttachDragAndClick(wrap, "bowl");
+            AttachDragAndClick(wrap, "tea");
             Watch(wrap);
             return wrap;
         }
@@ -315,6 +319,7 @@ namespace HakimiDesktopPet
         {
             if (!online)
             {
+                _teaBaseHeight = 16;
                 _teaLiquid.Height = 16;
                 _teaLiquid.Background = new LinearGradientBrush(Hex("#806F7A99"), Hex("#80464E6B"), 90.0);
                 _teaPctText.Text = "休";
@@ -326,7 +331,8 @@ namespace HakimiDesktopPet
             }
 
             double ratio = Math.Max(0.22, Math.Min(1.0, remainingPct / 100.0));
-            _teaLiquid.Height = Math.Round(48.0 * ratio);
+            _teaBaseHeight = Math.Round(48.0 * ratio);
+            _teaLiquid.Height = _teaBaseHeight;
             _teaLiquid.Background = busy
                 ? new LinearGradientBrush(Hex("#FFF0C2"), Hex("#E39F44"), 90.0)
                 : new LinearGradientBrush(Hex("#FFF3D8"), Hex("#D9A76A"), 90.0);

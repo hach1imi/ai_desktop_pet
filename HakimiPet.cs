@@ -48,6 +48,15 @@ namespace HakimiDesktopPet
         public bool HoverShowHud = true;
         public bool AlwaysOnTop = true;
         public bool ShowBubble = true;
+        public bool AstraNight = true;
+        public bool DragonLeap = true;
+        public int DragonStyle = 0; // 0: 星辉白龙 · Astra, 1: 厚涂星龙, 2: 漫画雷龙
+        public bool NightLeft = false;
+        public int NightSnow = 0; // 0: seasonal, 1: snow, 2: clear
+        public bool HakimiDock = true;
+        public bool HakimiLeap = true;
+        public int HakimiDockMode = 0; // 0: patrol, 1: right, 2: left
+        public int HakimiDockSnow = 0; // 0: seasonal, 1: snow, 2: clear
         public int PetCount = 0;
         public int DragonCount = 0;
         public int QwenCount = 0;
@@ -113,6 +122,7 @@ namespace HakimiDesktopPet
         private static readonly Dictionary<string, string[]> Quips = new Dictionary<string, string[]>
         {
             {"fond",new[]{"呼噜噜……这条鱼分你半条。","再挠挠左耳，就一下喵。","摸头可以，鱼干不松爪！"}},
+            {"hiss",new[]{"哈——！！手放开啦，本基米才是第一顺位喵！","喂喂喂！当着我的面一直摸别人像话吗？！哈——！","嘶——！再摸那边，今晚就不给你捉 Bug 了喵！","哈气警告！快回来摸本基米的蓝紫猫耳！！"}},
             {"cheer",new[]{"平稳着陆！接住我的画板喵！","天花板巡逻完毕，落地吃鱼！"}},
             {
                 "happy", new[]
@@ -216,6 +226,13 @@ namespace HakimiDesktopPet
 
         private Grid _bubbleHost;
         private Border _speechBubble;
+        private readonly TranslateTransform _bubbleShift = new TranslateTransform();
+        private Border _pomoAlert;
+        private TextBlock _pomoTitle;
+        private DateTime _alertUntil;
+        private MenuItem _pomoStatus, _pomoCancel;
+        private int _shownSeconds = -1;
+        private DispatcherTimer _codexTimer, _pollTimer;
         private Polygon _speechTail;
         private TextBlock _speechText;
 
@@ -322,6 +339,7 @@ namespace HakimiDesktopPet
             catch { }
 
             if (_settings.Scale < 0.6 || _settings.Scale > 1.6) _settings.Scale = 1.0;
+            if (_settings.DragonStyle < 0 || _settings.DragonStyle > 2) _settings.DragonStyle = 0;
             if (_settings.ActivePet < 0 || _settings.ActivePet > 2) _settings.ActivePet = _settings.Dragon ? 1 : 0;
             if (_settings.QwenShow != "auto" && _settings.QwenShow != "always" && _settings.QwenShow != "hidden") _settings.QwenShow = "auto";
 
@@ -383,9 +401,32 @@ namespace HakimiDesktopPet
 
             // 2. Floating Speech Bubble Pill
             _bubbleHost = BuildSpeechBubble();
-            root.Children.Add(_bubbleHost);
+            _bubbleHost.RenderTransform = _bubbleShift;
+            // The reminder has its own layer. Speech updates cannot replace or hide it.
+            var messages = new Grid { Height=55 };
+            messages.Children.Add(_bubbleHost);
+            var reminder = new StackPanel();
+            _pomoTitle = new TextBlock {
+                TextAlignment=TextAlignment.Center, FontSize=12, FontWeight=FontWeights.Bold,
+                Foreground=BrushOf("#FFBAA3")
+            };
+            reminder.Children.Add(_pomoTitle);
+            reminder.Children.Add(new TextBlock {
+                Text="放松肩颈，看看远处，让眼睛歇一会儿吧。",
+                Foreground=BrushOf("#FFF7EF"), TextAlignment=TextAlignment.Center, FontSize=11
+            });
+            _pomoAlert = new Border {
+                Child=reminder, CornerRadius=new CornerRadius(14), Padding=new Thickness(16,5,16,6),
+                Background=BrushOf("#FA252036"), BorderBrush=BrushOf("#F6A58C"), BorderThickness=new Thickness(1),
+                Cursor=Cursors.Hand, HorizontalAlignment=HorizontalAlignment.Center, VerticalAlignment=VerticalAlignment.Center,
+                Visibility=Visibility.Collapsed, ToolTip="点击关闭提醒"
+            };
+            _pomoAlert.MouseLeftButtonDown += (s,e) => { DismissReminder(); e.Handled=true; };
+            messages.Children.Add(_pomoAlert);
+            root.Children.Add(messages);
 
             var actors = new Grid {HorizontalAlignment=HorizontalAlignment.Center};
+            _actorsGrid = actors;
             for(int i=0;i<6;i++) actors.ColumnDefinitions.Add(new ColumnDefinition {Width=GridLength.Auto});
             _bowl=BuildFishBowlActor();
             _star=StarDial();
@@ -402,6 +443,8 @@ namespace HakimiDesktopPet
             Grid.SetColumn(_slots[0],1);
             Grid.SetColumn(_slots[1],2);
             Grid.SetColumn(_slots[2],3);
+            InitDuoOverlay(actors);
+            InitSoloOverlay(actors);
             root.Children.Add(actors);
             root.ContextMenu=BuildContextMenu();
             ArrangePets();
@@ -856,8 +899,8 @@ namespace HakimiDesktopPet
 
             _hakimiImage = new Image
             {
-                Width = 182,
-                Height = 182,
+                Width = 184,
+                Height = 184,
                 Stretch = Stretch.Uniform,
                 HorizontalAlignment = HorizontalAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Top,
@@ -1089,6 +1132,13 @@ namespace HakimiDesktopPet
         // Interactions: Smooth Drag, Petting Hearts, Bowl Pin Toggle, Menu
         // -------------------------------------------------------------------
 
+        private void CancelDrag()
+        {
+            _pointerDown = _dragging = _scruffAnnounced = false;
+            _dragStartAt = -100;
+            _clickTarget = null;
+        }
+
         private void AttachDragAndClick(UIElement el, string targetName)
         {
             el.MouseLeftButtonDown += (s, e) =>
@@ -1099,13 +1149,17 @@ namespace HakimiDesktopPet
                 NativeMethods.GetCursorPos(out _downCursor);
                 _downLeft = Left;
                 _downTop = Top;
-                el.CaptureMouse();
+                if (!el.CaptureMouse()) { CancelDrag(); return; }
                 e.Handled = true;
             };
 
             el.MouseMove += (s, e) =>
             {
-                if (!_pointerDown) return;
+                if (!_pointerDown)
+                {
+                    if (targetName == "hakimi") TrackCatTeaser(e.GetPosition(el), _animClock.Elapsed.TotalSeconds);
+                    return;
+                }
                 NativeMethods.POINT cur;
                 if (!NativeMethods.GetCursorPos(out cur)) return;
                 int dxPx = cur.X - _downCursor.X;
@@ -1113,9 +1167,12 @@ namespace HakimiDesktopPet
                 if (!_dragging && (Math.Abs(dxPx) >= 5 || Math.Abs(dyPx) >= 5))
                 {
                     _dragging = true;
+                    _dragStartAt = _animClock.Elapsed.TotalSeconds;
+                    _scruffAnnounced = false;
                 }
                 if (_dragging)
                 {
+                    TrackWindowShake(cur.X, _animClock.Elapsed.TotalSeconds);
                     PresentationSource src = PresentationSource.FromVisual(this);
                     double dpiX = 1.0, dpiY = 1.0;
                     if (src != null && src.CompositionTarget != null)
@@ -1128,6 +1185,11 @@ namespace HakimiDesktopPet
                 }
             };
 
+            el.LostMouseCapture += (s, e) =>
+            {
+                // Normal mouse-up clears _pointerDown before releasing capture.
+                if (_pointerDown && ReferenceEquals(e.OriginalSource, el)) CancelDrag();
+            };
             el.MouseLeftButtonUp += (s, e) =>
             {
                 if (!_pointerDown) return;
@@ -1137,6 +1199,10 @@ namespace HakimiDesktopPet
 
                 if (_dragging)
                 {
+                    double dropNow = _animClock.Elapsed.TotalSeconds;
+                    if (_dragStartAt > 0 && dropNow - _dragStartAt >= 0.35) _dropLandAt = dropNow;
+                    _dragStartAt = -100;
+                    _scruffAnnounced = false;
                     _dragging = false;
                     SaveSettings();
                 }
@@ -1147,7 +1213,14 @@ namespace HakimiDesktopPet
                         SelectPetIndex(_clickTarget == "qwen" ? 2 : (_clickTarget == "dragon" ? 1 : 0));
                         PetHakimi();
                     }
-                    else if (_clickTarget == "bowl") ToggleHudPin();
+                    else if (_clickTarget == "bowl" || _clickTarget == "star" || _clickTarget == "tea")
+                    {
+                    double clickAt = _animClock.Elapsed.TotalSeconds;
+                    // The first two taps cancel each other's pin change.
+                    if (_clickTarget=="star" && TryWish(clickAt)) return;
+                    ToggleHudPin();
+                    ReactToProp(_clickTarget,clickAt);
+                    }
                     else if (_clickTarget == "bubble") CycleQuip(true);
                 }
             };
@@ -1181,6 +1254,9 @@ namespace HakimiDesktopPet
 
         private void ShowSpeechTemporarily(string line)
         {
+            _extraUntil = DateTime.MinValue;
+            _extraSpeaker = -1;
+            PositionBubble();
             _speechText.Text = line;
             _bubbleAutoHideAt = DateTime.UtcNow.AddSeconds(6.5);
             UpdateBubbleVisibility();
@@ -1188,6 +1264,9 @@ namespace HakimiDesktopPet
 
         private void CycleQuip(bool userTriggered)
         {
+            _extraUntil = DateTime.MinValue;
+            _extraSpeaker = -1;
+            PositionBubble();
             string mood = DialogueKey;
             string[] list;
             if (!Lines.TryGetValue(mood, out list)) list = Lines["happy"];
@@ -1212,6 +1291,7 @@ namespace HakimiDesktopPet
         {
             ContextMenu cm = new ContextMenu();
             cm.Opened += (s, e) => RebuildContextMenuItems(cm);
+            cm.Closed += (s,e) => { _pomoStatus=null; _pomoCancel=null; };
             RebuildContextMenuItems(cm);
             return cm;
         }
@@ -1288,6 +1368,8 @@ namespace HakimiDesktopPet
                 UpdateBubbleVisibility();
             };
             cm.Items.Add(bubbleItem);
+            cm.Items.Add(HakimiDockMenu());
+            cm.Items.Add(NightMenu());
 
             cm.Items.Add(new Separator());
 
@@ -1300,6 +1382,70 @@ namespace HakimiDesktopPet
             AddModeItem(modeMenu, "0% · 阿巴阿巴", "empty");
             AddModeItem(modeMenu, "原版 0% · 哈气和抱枕", "rest");
             cm.Items.Add(modeMenu);
+
+            MenuItem xmasMenu = new MenuItem { Header = "🎄 圣诞节彩蛋" };
+            MenuItem hatItem = new MenuItem { Header = "🎅 戴上圣诞帽", IsCheckable = true, IsChecked = _xmasHats };
+            hatItem.Click += (s, e) => ToggleSantaHats(!_xmasHats);
+            xmasMenu.Items.Add(hatItem);
+            MenuItem autoSnowItem = new MenuItem { Header = "❄ 自动随机飘雪", IsCheckable = true, IsChecked = _xmasSnowAuto };
+            autoSnowItem.Click += (s, e) =>
+            {
+                _xmasSnowAuto = !_xmasSnowAuto;
+                if (!_xmasSnowAuto) _snowEnd = -100;
+                else _nextSnowAt = _animClock.Elapsed.TotalSeconds + 2.0;
+            };
+            xmasMenu.Items.Add(autoSnowItem);
+            MenuItem snowNow = new MenuItem { Header = "🌨 立刻下一场雪 (30 秒)" };
+            snowNow.Click += (s, e) => TriggerSnow(_animClock.Elapsed.TotalSeconds, 30.0, true);
+            xmasMenu.Items.Add(snowNow);
+            MenuItem xmasAll = new MenuItem { Header = "✨ 圣诞全开（戴帽 + 飘雪）" };
+            xmasAll.Click += (s, e) =>
+            {
+                _xmasSnowAuto = true;
+                ToggleSantaHats(true);
+                TriggerSnow(_animClock.Elapsed.TotalSeconds, 30.0, true);
+            };
+            xmasMenu.Items.Add(xmasAll);
+            cm.Items.Add(xmasMenu);
+
+            MenuItem rhythmItem = new MenuItem
+            {
+                Header = "🎵 一起打拍子（蹦迪模式）",
+                IsCheckable = true,
+                IsChecked = _rhythmMode
+            };
+            rhythmItem.Click += (s, e) => ToggleRhythmMode(!_rhythmMode);
+            cm.Items.Add(rhythmItem);
+
+            MenuItem skitItem = new MenuItem { Header = "🎭 触发一次跨格小剧场" };
+            skitItem.Click += (s, e) => TriggerSkit(_animClock.Elapsed.TotalSeconds, true);
+            cm.Items.Add(skitItem);
+            cm.Items.Add(BuildDuoMenu());
+            cm.Items.Add(BuildSoloMenu());
+
+            MenuItem pomoMenu = new MenuItem { Header = "🍅 专注番茄钟 / 护眼提醒" };
+            _pomoStatus = _pomoCancel = null;
+            if (_pomoEnd > DateTime.UtcNow)
+            {
+                _pomoStatus = new MenuItem { IsEnabled=false };
+                _pomoCancel = new MenuItem { Header="⏹ 取消当前计时" };
+                _pomoCancel.Click += (s,e) => CancelPomodoro();
+                _shownSeconds = -1;
+                UpdateCountdown(DateTime.UtcNow);
+                pomoMenu.Items.Add(_pomoStatus);
+                pomoMenu.Items.Add(_pomoCancel);
+                pomoMenu.Items.Add(new Separator());
+            }
+            MenuItem p25 = new MenuItem { Header = "🍅 25 分钟专注番茄钟" };
+            p25.Click += (s, e) => StartPomodoro(25 * 60, "25 分钟专注");
+            pomoMenu.Items.Add(p25);
+            MenuItem p45 = new MenuItem { Header = "👀 45 分钟护眼休息提醒" };
+            p45.Click += (s, e) => StartPomodoro(45 * 60, "45 分钟护眼");
+            pomoMenu.Items.Add(p45);
+            MenuItem p10 = new MenuItem { Header = "⚡ 10 秒快速体验提醒" };
+            p10.Click += (s, e) => StartPomodoro(10, "10 秒体验");
+            pomoMenu.Items.Add(p10);
+            cm.Items.Add(pomoMenu);
 
             MenuItem scaleMenu = new MenuItem { Header = "🔍 桌宠缩放比例" };
             AddScaleItem(scaleMenu, "小巧 (80%)", 0.8);
@@ -1475,23 +1621,28 @@ namespace HakimiDesktopPet
             TriggerQwenCheck();
             TriggerAgyRefresh(true);
             RefreshUiFromState();
-            if (string.IsNullOrEmpty(_dumpPreviewPath)) WarmArt();
+            if (string.IsNullOrEmpty(_dumpPreviewPath))
+            {
+                WarmArt();
+                UpdateNight();
+                UpdateHakimiDock();
+            }
 
             // Only the local Codex log needs a faster cadence.
-            var codexTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Config.CodexPollSeconds) };
-            codexTimer.Tick += (s, tick) => TriggerCodex(false);
-            codexTimer.Start();
+            _codexTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(Config.CodexPollSeconds) };
+            _codexTimer.Tick += (s, tick) => TriggerCodex(false);
+            _codexTimer.Start();
 
             // Periodic background poll timer (2.5s)
-            DispatcherTimer pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
-            pollTimer.Tick += (s2, e2) =>
+            _pollTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(2500) };
+            _pollTimer.Tick += (s2, e2) =>
             {
                 TriggerTranscriptRefresh();
                 TriggerQwenCheck();
                 TriggerAgyRefresh(false);
                 RefreshUiFromState();
             };
-            pollTimer.Start();
+            _pollTimer.Start();
 
             // Optional automated screenshot dump mode for verification
             if (!string.IsNullOrEmpty(_dumpPreviewPath))
@@ -1554,7 +1705,11 @@ namespace HakimiDesktopPet
 
         private void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            StopHakimiDock();
+            StopNight();
             CompositionTarget.Rendering -= OnFrameRender;
+            if (_codexTimer != null) _codexTimer.Stop();
+            if (_pollTimer != null) _pollTimer.Stop();
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
@@ -1623,9 +1778,9 @@ namespace HakimiDesktopPet
             double arc = Math.Sin(Math.PI * u);
             // Move the pivot off the feet before the roll, then return to the same baseline.
             double pivot = Ease(_turnPhase * 4);
-            _petSquishTransform.CenterX = _petTiltTransform.CenterX = 93 - 2*pivot;
-            _petSquishTransform.CenterY = 175 - 84*pivot;
-            _petTiltTransform.CenterY = 120 - 29*pivot;
+            _petSquishTransform.CenterX = _petTiltTransform.CenterX = 93 - pivot;
+            _petTiltTransform.CenterY = 120 - 28*pivot;
+            _petSquishTransform.CenterY = 175 - 83*pivot;
             _flightScale.ScaleX = _flightScale.ScaleY = 1 - .05 * u - .13 * arc;
             _petTiltTransform.Angle = u * (169 + 6 * Math.Sin(t * 1.44));
             _petFloatTransform.X = u * 2.5 * Math.Sin(t * 1.13);
@@ -1673,7 +1828,7 @@ namespace HakimiDesktopPet
 
         private void UpdateBubbleVisibility()
         {
-            if (!_settings.ShowBubble)
+            if (!_settings.ShowBubble || _pomoAlert.Visibility==Visibility.Visible)
             {
                 _bubbleHost.Visibility = Visibility.Hidden;
                 return;
@@ -1820,7 +1975,7 @@ namespace HakimiDesktopPet
             _tags[0].Text="哈基米";
             _tags[1].Text=trio ? ("Astra · ✦ " + Pct(stars)) : "Astra";
             _tags[2].Text="千问大小姐";
-            _starText.Text=Pct(stars);
+            RenderStarJar(stars);
             if (_bowl.Visibility==Visibility.Visible)
             {
                 RenderFishBowl(Math.Max(0,fish));
