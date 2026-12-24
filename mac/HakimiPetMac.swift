@@ -22,11 +22,12 @@ struct MacPetSettings: Codable {
     var xmasHats: Bool = false
     var autoSnow: Bool = false
     var autoNap: Bool = true
+    var codexSync: Bool = true
     var petCounts: [Int] = [0, 0, 0]
 
     private enum CodingKeys: String, CodingKey {
         case x, y, splitMode, petX, petY, scale, alwaysOnTop, showBubble
-        case displayMode, activePet, xmasHats, autoSnow, autoNap, petCounts
+        case displayMode, activePet, xmasHats, autoSnow, autoNap, codexSync, petCounts
     }
 
     init() {}
@@ -46,7 +47,477 @@ struct MacPetSettings: Codable {
         xmasHats = try c.decodeIfPresent(Bool.self, forKey: .xmasHats) ?? false
         autoSnow = try c.decodeIfPresent(Bool.self, forKey: .autoSnow) ?? false
         autoNap = try c.decodeIfPresent(Bool.self, forKey: .autoNap) ?? true
+        codexSync = try c.decodeIfPresent(Bool.self, forKey: .codexSync) ?? true
         petCounts = try c.decodeIfPresent([Int].self, forKey: .petCounts) ?? [0, 0, 0]
+    }
+}
+
+// ============================================================================
+// Local Codex Status & Rate-Limit Monitor (macOS Apple Silicon / Intel Native)
+// Reads ~/.codex/sessions/rollout-*.jsonl and supplements rate limits via
+// `codex app-server` (`account/rateLimits/read`), matching Windows CodexFeed.cs.
+// Silently stays idle when Codex is not installed.
+// ============================================================================
+
+struct CodexSnapshot {
+    var model: String = ""
+    var plan: String = ""
+    var five: Int = -1
+    var week: Int = -1
+    var fiveReset: Date? = nil
+    var weekReset: Date? = nil
+    var stamp: Date = .distantPast
+    var eventTime: Date = .distantPast
+    var running: Bool = false
+    var contextTokens: Int64 = 0
+    var contextLimit: Int64 = 0
+
+    var fiveRemaining: Int {
+        if let r = fiveReset, r <= Date() { return -1 }
+        return five
+    }
+    var weekRemaining: Int {
+        if let r = weekReset, r <= Date() { return -1 }
+        return week
+    }
+    var isBusy: Bool {
+        running && Date().timeIntervalSince(eventTime) < 180.0
+    }
+    var hasData: Bool {
+        stamp > .distantPast || eventTime > .distantPast
+    }
+    var isExhausted: Bool {
+        fiveRemaining == 0 || weekRemaining == 0
+    }
+    var isLowIdle: Bool {
+        !isExhausted && fiveRemaining >= 0 && fiveRemaining <= 10
+    }
+}
+
+final class CodexMonitor {
+    private let queue = DispatchQueue(label: "local.hakimipet.codex", qos: .utility)
+    private let rpcQueue = DispatchQueue(label: "local.hakimipet.codex.rpc", qos: .utility)
+    private let isoFrac: ISO8601DateFormatter
+    private let isoPlain: ISO8601DateFormatter
+
+    private var fileCache: [String: CodexSnapshot] = [:]
+    private var fileVersions: [String: String] = [:]
+    private var recentLogs: [URL] = []
+    private var lastScan: Date = .distantPast
+    private var readingSessions = false
+
+    private let rpcLock = NSLock()
+    private var rpcInFlight = false
+    private var lastRpcAt: Date = .distantPast
+    private var latestRpc: CodexSnapshot? = nil
+
+    private let codexHome: String
+
+    init() {
+        isoFrac = ISO8601DateFormatter()
+        isoFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        isoPlain = ISO8601DateFormatter()
+        isoPlain.formatOptions = [.withInternetDateTime]
+
+        if let envHome = ProcessInfo.processInfo.environment["CODEX_HOME"], !envHome.isEmpty {
+            codexHome = (envHome as NSString).expandingTildeInPath
+        } else {
+            codexHome = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent(".codex").path
+        }
+    }
+
+    func poll(force: Bool, onUpdate: @escaping (CodexSnapshot) -> Void) {
+        triggerRpcIfNeeded(force: force, onUpdate: onUpdate)
+        queue.async { [weak self] in
+            guard let self = self else { return }
+            if self.readingSessions && !force { return }
+            self.readingSessions = true
+            defer { self.readingSessions = false }
+            var snap = self.scanSessions(force: force)
+            self.mergeRpc(into: &snap)
+            DispatchQueue.main.async {
+                onUpdate(snap)
+            }
+        }
+    }
+
+    private func mergeRpc(into snap: inout CodexSnapshot) {
+        rpcLock.lock()
+        let rpc = latestRpc
+        rpcLock.unlock()
+        guard let r = rpc else { return }
+        if r.stamp > snap.stamp {
+            snap.five = r.five
+            snap.fiveReset = r.fiveReset
+            snap.week = r.week
+            snap.weekReset = r.weekReset
+            if !r.plan.isEmpty { snap.plan = r.plan }
+            snap.stamp = r.stamp
+        }
+    }
+
+    private func parseISO(_ s: String?) -> Date? {
+        guard let s = s, !s.isEmpty else { return nil }
+        return isoFrac.date(from: s) ?? isoPlain.date(from: s)
+    }
+
+    private func numDouble(_ any: Any?) -> Double? {
+        if let n = any as? NSNumber {
+            if CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+            return n.doubleValue
+        }
+        if let s = any as? String { return Double(s) }
+        return nil
+    }
+
+    private func numInt64(_ any: Any?) -> Int64 {
+        if let d = numDouble(any), d.isFinite { return Int64(d) }
+        return 0
+    }
+
+    private func readWindow(_ data: inout CodexSnapshot, _ w: [String: Any]?) {
+        guard let w = w else { return }
+        guard let used = numDouble(w["used_percent"] ?? w["usedPercent"]),
+              used.isFinite, used >= 0, used <= 100 else { return }
+        let span = numInt64(w["window_minutes"] ?? w["windowDurationMins"])
+        let left = max(0, min(100, Int(ceil(100.0 - used))))
+        let secs = numInt64(w["resets_at"] ?? w["resetsAt"])
+        let reset: Date? = (secs > 0 && secs < 253402300799) ? Date(timeIntervalSince1970: TimeInterval(secs)) : nil
+        if span == 300 {
+            data.five = left
+            data.fiveReset = reset
+        } else if span == 10080 {
+            data.week = left
+            data.weekReset = reset
+        }
+    }
+
+    private func readTailLines(path: String, maxBytes: Int) -> [String] {
+        guard let fh = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? fh.close() }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: path)
+        let fileSize = (attrs?[.size] as? UInt64) ?? 0
+        guard fileSize > 0 else { return [] }
+        let offset = fileSize > UInt64(maxBytes) ? (fileSize - UInt64(maxBytes)) : 0
+        let rawData: Data?
+        if #available(macOS 10.15.4, *) {
+            try? fh.seek(toOffset: offset)
+            rawData = try? fh.readToEnd()
+        } else {
+            fh.seek(toFileOffset: offset)
+            rawData = fh.readDataToEndOfFile()
+        }
+        guard let data = rawData, var text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) else {
+            return []
+        }
+        if offset > 0, let firstNL = text.firstIndex(of: "\n") {
+            text = String(text[text.index(after: firstNL)...])
+        }
+        return text.components(separatedBy: .newlines)
+    }
+
+    private func parseMeter(lines: [String]) -> CodexSnapshot {
+        var result = CodexSnapshot()
+        var endSeen = false
+
+        for line in lines.reversed() {
+            if line.count < 24 || line.count > 131072 { continue }
+            let isTurn = line.contains("\"turn_context\"")
+            let isEvt = !isTurn && line.contains("\"event_msg\"") && (
+                line.contains("\"token_count\"") || line.contains("\"task_started\"")
+                || line.contains("\"task_complete\"") || line.contains("\"turn_aborted\"")
+            )
+            if !isTurn && !isEvt { continue }
+            if isTurn && !result.model.isEmpty { continue }
+
+            guard let d = line.data(using: .utf8),
+                  let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+                  let recType = obj["type"] as? String,
+                  let payload = obj["payload"] as? [String: Any] else { continue }
+
+            if recType == "turn_context" {
+                if let lbl = payload["model"] as? String, !lbl.isEmpty, lbl.count <= 48 {
+                    result.model = lbl.uppercased()
+                        .replacingOccurrences(of: "-ASTRA", with: " ASTRA")
+                        .replacingOccurrences(of: "-CODEX", with: " CODEX")
+                }
+                if result.stamp > .distantPast && endSeen { break }
+                continue
+            }
+
+            guard recType == "event_msg", let kind = payload["type"] as? String else { continue }
+            guard kind == "token_count" || kind == "task_started" || kind == "task_complete" || kind == "turn_aborted" else { continue }
+            if kind == "token_count" && result.stamp > .distantPast { continue }
+            if kind != "token_count" && endSeen { continue }
+            guard let ts = parseISO(obj["timestamp"] as? String) else { continue }
+
+            if !endSeen {
+                result.running = (kind == "task_started" || kind == "token_count")
+                result.eventTime = ts
+                endSeen = true
+            }
+            if kind != "token_count" { continue }
+
+            if let rate = payload["rate_limits"] as? [String: Any] {
+                let limId = (rate["limit_id"] as? String) ?? ""
+                if limId.isEmpty || limId == "codex" {
+                    readWindow(&result, rate["primary"] as? [String: Any])
+                    readWindow(&result, rate["secondary"] as? [String: Any])
+                    if result.five >= 0 || result.week >= 0 {
+                        result.stamp = ts
+                        if let pl = rate["plan_type"] as? String { result.plan = pl }
+                    }
+                }
+            }
+            if let info = payload["info"] as? [String: Any] {
+                result.contextLimit = numInt64(info["model_context_window"])
+                if let last = info["last_token_usage"] as? [String: Any] {
+                    result.contextTokens = numInt64(last["total_tokens"])
+                }
+            }
+        }
+        return result
+    }
+
+    private func scanSessions(force: Bool) -> CodexSnapshot {
+        let sessionsURL = URL(fileURLWithPath: codexHome).appendingPathComponent("sessions", isDirectory: true)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: sessionsURL.path) else { return CodexSnapshot() }
+
+        let now = Date()
+        if force || now.timeIntervalSince(lastScan) >= 3.0 {
+            lastScan = now
+            var found: [(URL, Date)] = []
+            if let en = fm.enumerator(
+                at: sessionsURL,
+                includingPropertiesForKeys: [.contentModificationDateKey, .isRegularFileKey],
+                options: [.skipsHiddenFiles]
+            ) {
+                for case let url as URL in en {
+                    let name = url.lastPathComponent
+                    guard name.hasPrefix("rollout-") && name.hasSuffix(".jsonl") else { continue }
+                    let vals = try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                    let mtime = vals?.contentModificationDate ?? .distantPast
+                    found.append((url, mtime))
+                }
+            }
+            found.sort { $0.1 > $1.1 }
+            recentLogs = found.prefix(12).map { $0.0 }
+            let keep = Set(recentLogs.map { $0.path })
+            fileCache = fileCache.filter { keep.contains($0.key) }
+            fileVersions = fileVersions.filter { keep.contains($0.key) }
+        }
+
+        var best = CodexSnapshot()
+        for url in recentLogs {
+            let path = url.path
+            guard let attrs = try? fm.attributesOfItem(atPath: path),
+                  let mtime = attrs[.modificationDate] as? Date,
+                  let sz = attrs[.size] as? UInt64 else { continue }
+            let ver = "\(mtime.timeIntervalSince1970)_\(sz)"
+            var cached = fileCache[path]
+
+            if cached == nil && best.stamp > .distantPast && mtime < best.stamp.addingTimeInterval(-2.0) {
+                continue
+            }
+            if force || cached == nil || fileVersions[path] != ver {
+                var parsed = parseMeter(lines: readTailLines(path: path, maxBytes: 256 * 1024))
+                if parsed.stamp == .distantPast && sz > 256 * 1024 && (cached == nil || force) {
+                    parsed = parseMeter(lines: readTailLines(path: path, maxBytes: 4 * 1024 * 1024))
+                }
+                if let prev = cached {
+                    if parsed.model.isEmpty { parsed.model = prev.model }
+                    if parsed.stamp == .distantPast && parsed.eventTime > prev.eventTime {
+                        var merged = prev
+                        merged.running = parsed.running
+                        merged.eventTime = parsed.eventTime
+                        if !parsed.model.isEmpty { merged.model = parsed.model }
+                        parsed = merged
+                    } else if parsed.stamp == .distantPast {
+                        parsed = prev
+                    }
+                }
+                cached = parsed
+                fileCache[path] = parsed
+                fileVersions[path] = ver
+            }
+            if let data = cached {
+                let dataFresh = max(data.stamp, data.eventTime)
+                let bestFresh = max(best.stamp, best.eventTime)
+                if data.stamp > best.stamp || (best.stamp == .distantPast && dataFresh > bestFresh) {
+                    best = data
+                }
+            }
+        }
+        return best
+    }
+
+    private func findCodexBinary() -> String? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        var candidates: [String] = [
+            "/opt/homebrew/bin/codex",
+            "/usr/local/bin/codex",
+            "\(home)/.local/bin/codex",
+            "\(home)/.npm-global/bin/codex",
+            "/Applications/Codex.app/Contents/Resources/codex",
+            "/Applications/Codex.app/Contents/MacOS/codex",
+            "\(home)/Applications/Codex.app/Contents/Resources/codex"
+        ]
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+            for dir in pathEnv.split(separator: ":") {
+                candidates.append(String(dir) + "/codex")
+            }
+        }
+        // Check nvm node versions if installed
+        let nvmDir = "\(home)/.nvm/versions/node"
+        if let vers = try? fm.contentsOfDirectory(atPath: nvmDir) {
+            for v in vers.sorted(by: >) {
+                candidates.append("\(nvmDir)/\(v)/bin/codex")
+            }
+        }
+        for p in candidates {
+            if fm.isExecutableFile(atPath: p) { return p }
+        }
+        return nil
+    }
+
+    private func triggerRpcIfNeeded(force: Bool, onUpdate: @escaping (CodexSnapshot) -> Void) {
+        rpcLock.lock()
+        let now = Date()
+        if rpcInFlight || (!force && now.timeIntervalSince(lastRpcAt) < 45.0) {
+            rpcLock.unlock()
+            return
+        }
+        rpcInFlight = true
+        lastRpcAt = now
+        rpcLock.unlock()
+
+        rpcQueue.async { [weak self] in
+            guard let self = self else { return }
+            let rpc = self.queryRateLimitsRpc()
+            self.rpcLock.lock()
+            self.rpcInFlight = false
+            if let r = rpc { self.latestRpc = r }
+            self.rpcLock.unlock()
+            if rpc != nil {
+                self.queue.async { [weak self] in
+                    guard let self = self else { return }
+                    var snap = self.scanSessions(force: false)
+                    self.mergeRpc(into: &snap)
+                    DispatchQueue.main.async { onUpdate(snap) }
+                }
+            }
+        }
+    }
+
+    private func queryRateLimitsRpc() -> CodexSnapshot? {
+        guard let exe = findCodexBinary() else { return nil }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: exe)
+        proc.arguments = ["app-server"]
+
+        var env = ProcessInfo.processInfo.environment
+        env["CODEX_HOME"] = codexHome
+        let exeDir = (exe as NSString).deletingLastPathComponent
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let extraPath = [exeDir, "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin", env["PATH"] ?? "/usr/bin:/bin"]
+            .filter { !$0.isEmpty }
+            .joined(separator: ":")
+        env["PATH"] = extraPath
+        proc.environment = env
+
+        let inPipe = Pipe()
+        let outPipe = Pipe()
+        proc.standardInput = inPipe
+        proc.standardOutput = outPipe
+        proc.standardError = FileHandle.nullDevice
+
+        do {
+            try proc.run()
+        } catch {
+            try? inPipe.fileHandleForWriting.close()
+            try? outPipe.fileHandleForReading.close()
+            return nil
+        }
+
+        defer {
+            if proc.isRunning { proc.terminate() }
+            proc.waitUntilExit()
+            try? inPipe.fileHandleForWriting.close()
+            try? outPipe.fileHandleForReading.close()
+        }
+
+        let payload = """
+        {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"HakimiPetMac","version":"1.0"}}}
+        {"jsonrpc":"2.0","method":"initialized","params":{}}
+        {"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":{}}
+
+        """
+        if let bytes = payload.data(using: .utf8) {
+            if #available(macOS 10.15.4, *) {
+                try? inPipe.fileHandleForWriting.write(contentsOf: bytes)
+            } else {
+                inPipe.fileHandleForWriting.write(bytes)
+            }
+        }
+
+        final class LineBox {
+            let lock = NSLock()
+            var line: String? = nil
+        }
+        let box = LineBox()
+        let sem = DispatchSemaphore(value: 0)
+        let readerHandle = outPipe.fileHandleForReading
+
+        DispatchQueue.global(qos: .utility).async {
+            var buf = Data()
+            while true {
+                let chunk = readerHandle.availableData
+                if chunk.isEmpty { break }
+                buf.append(chunk)
+                while let nlIdx = buf.firstIndex(of: 0x0A) {
+                    let lineData = buf.subdata(in: buf.startIndex..<nlIdx)
+                    buf.removeSubrange(buf.startIndex...nlIdx)
+                    if let s = String(data: lineData, encoding: .utf8),
+                       s.contains("\"id\":2") && s.contains("\"rateLimits\"") {
+                        box.lock.lock()
+                        box.line = s
+                        box.lock.unlock()
+                        sem.signal()
+                        return
+                    }
+                }
+            }
+            sem.signal()
+        }
+
+        _ = sem.wait(timeout: .now() + 10.0)
+        if proc.isRunning { proc.terminate() }
+
+        box.lock.lock()
+        let resultLine = box.line
+        box.lock.unlock()
+        guard let line = resultLine,
+              let data = line.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let res = root["result"] as? [String: Any] else { return nil }
+
+        var rl = res["rateLimits"] as? [String: Any]
+        if let byId = res["rateLimitsByLimitId"] as? [String: Any],
+           let codexRl = byId["codex"] as? [String: Any] {
+            rl = codexRl
+        }
+        guard let rateDict = rl else { return nil }
+
+        var parsed = CodexSnapshot()
+        readWindow(&parsed, rateDict["primary"] as? [String: Any])
+        readWindow(&parsed, rateDict["secondary"] as? [String: Any])
+        if parsed.five < 0 && parsed.week < 0 { return nil }
+        parsed.plan = (rateDict["planType"] as? String) ?? (rateDict["plan_type"] as? String) ?? ""
+        parsed.stamp = Date()
+        return parsed
     }
 }
 
@@ -176,6 +647,10 @@ final class PetStageView: NSView {
     var soloDuration: Double = 0
 
     var pomoBannerText: String = ""
+    var codexPillText: String = ""
+    var codexPillTone: Int = 0 // 0=mint idle, 1=emerald busy, 2=amber low, 3=coral empty
+    var codexWorkingPulse: CGFloat = 0
+    private var lastCodexPillRect: CGRect = .zero
 
     init(frame frameRect: NSRect, panelIndex: Int) {
         self.panelIndex = panelIndex
@@ -211,8 +686,12 @@ final class PetStageView: NSView {
         let totalW = CGFloat(vis.count) * slotWidth
         let startX = (lSize.width - totalW) * 0.5
         let cx = startX + (CGFloat(pos) + 0.5) * slotWidth
-        let cy = slotHeight * 0.5 + 18
+        let cy = slotHeight * 0.5 + 24
         return CGPoint(x: cx, y: cy)
+    }
+
+    func isCodexPillHit(at logicalPoint: CGPoint) -> Bool {
+        !codexPillText.isEmpty && lastCodexPillRect.contains(logicalPoint)
     }
 
     func petIndex(at logicalPoint: CGPoint) -> Int? {
@@ -236,6 +715,9 @@ final class PetStageView: NSView {
         let logical = CGPoint(x: localInBounds.x / s, y: localInBounds.y / s)
         if petIndex(at: logical) != nil { return self }
         if (bubbleAlpha > 0.05 || !pomoBannerText.isEmpty) && lastBubbleRect.contains(logical) {
+            return self
+        }
+        if !codexPillText.isEmpty && lastCodexPillRect.contains(logical) {
             return self
         }
         return nil
@@ -264,6 +746,21 @@ final class PetStageView: NSView {
             let off = petOffsets[idx]
             let ang = petAngles[idx] * .pi / 180.0
             let sq = petSquish[idx]
+
+            // Subtle pulsing mint-gold starlight aura behind Astra when Codex is actively running!
+            if idx == 1 && codexWorkingPulse > 0.01 {
+                ctx.saveGState()
+                let auraR: CGFloat = 58 + 7 * codexWorkingPulse
+                let cx = center.x + off.x, cy = center.y - off.y
+                ctx.setStrokeColor(NSColor(calibratedRed: 0.45, green: 0.96, blue: 0.88, alpha: 0.36 + 0.28 * codexWorkingPulse).cgColor)
+                ctx.setLineWidth(2.0)
+                ctx.strokeEllipse(in: CGRect(x: cx - auraR, y: cy - auraR * 0.36 - 42, width: auraR * 2, height: auraR * 0.72))
+                drawStar(ctx: ctx, x: cx - auraR * 0.82, y: cy + 36, r: 5.5 + 2.0 * codexWorkingPulse,
+                         deg: 24 * codexWorkingPulse, color: NSColor(calibratedRed: 0.56, green: 0.98, blue: 0.88, alpha: 0.85))
+                drawStar(ctx: ctx, x: cx + auraR * 0.82, y: cy + 28, r: 4.5 + 1.8 * codexWorkingPulse,
+                         deg: -30 * codexWorkingPulse, color: NSColor(calibratedRed: 1.0, green: 0.88, blue: 0.52, alpha: 0.85))
+                ctx.restoreGState()
+            }
 
             ctx.saveGState()
             ctx.translateBy(x: center.x + off.x, y: center.y - off.y)
@@ -309,7 +806,13 @@ final class PetStageView: NSView {
             ctx.restoreGState()
         }
 
-        // 6. Speech bubble or Pomodoro alert (routed to the speaking pet's own panel!)
+        // 6. Sleek Codex live status pill tucked under Astra (only shown when Codex data is detected)
+        lastCodexPillRect = .zero
+        if !codexPillText.isEmpty, let astraCenter = slotCenter(forPet: 1) {
+            drawCodexPill(ctx: ctx, anchorX: astraCenter.x, text: codexPillText, tone: codexPillTone)
+        }
+
+        // 7. Speech bubble or Pomodoro alert (routed to the speaking pet's own panel!)
         lastBubbleRect = .zero
         if !pomoBannerText.isEmpty && (assignedPet == nil || assignedPet == 0) {
             drawBubble(ctx: ctx, text: pomoBannerText, speaker: 1, alpha: 1.0, isAlert: true)
@@ -954,6 +1457,61 @@ final class PetStageView: NSView {
         ctx.restoreGState()
     }
 
+    private func drawCodexPill(ctx: CGContext, anchorX: CGFloat, text: String, tone: Int) {
+        let lSize = logicalSize
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 10.5, weight: .semibold)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(calibratedWhite: 0.96, alpha: 1.0)
+        ]
+        let ns = NSString(string: text)
+        let sz = ns.size(withAttributes: attrs)
+        let pw = min(lSize.width - 12, max(92, ceil(sz.width) + 28))
+        let ph: CGFloat = 21
+        let px = max(6, min(lSize.width - pw - 6, anchorX - pw * 0.5))
+        let py: CGFloat = 5
+        let rect = CGRect(x: px, y: py, width: pw, height: ph)
+        lastCodexPillRect = rect
+
+        let bg: NSColor
+        let border: NSColor
+        let dot: NSColor
+        switch tone {
+        case 1:
+            bg = NSColor(calibratedRed: 0.06, green: 0.19, blue: 0.20, alpha: 0.92)
+            border = NSColor(calibratedRed: 0.36, green: 0.96, blue: 0.80, alpha: 0.90)
+            dot = NSColor(calibratedRed: 0.36, green: 0.98, blue: 0.78, alpha: 1.0)
+        case 2:
+            bg = NSColor(calibratedRed: 0.22, green: 0.14, blue: 0.08, alpha: 0.92)
+            border = NSColor(calibratedRed: 1.0, green: 0.78, blue: 0.36, alpha: 0.90)
+            dot = NSColor(calibratedRed: 1.0, green: 0.80, blue: 0.36, alpha: 1.0)
+        case 3:
+            bg = NSColor(calibratedRed: 0.24, green: 0.09, blue: 0.14, alpha: 0.92)
+            border = NSColor(calibratedRed: 1.0, green: 0.50, blue: 0.52, alpha: 0.90)
+            dot = NSColor(calibratedRed: 1.0, green: 0.48, blue: 0.50, alpha: 1.0)
+        default:
+            bg = NSColor(calibratedRed: 0.08, green: 0.14, blue: 0.20, alpha: 0.90)
+            border = NSColor(calibratedRed: 0.48, green: 0.86, blue: 0.84, alpha: 0.78)
+            dot = NSColor(calibratedRed: 0.52, green: 0.94, blue: 0.88, alpha: 1.0)
+        }
+
+        ctx.saveGState()
+        let path = NSBezierPath(roundedRect: rect, xRadius: ph * 0.5, yRadius: ph * 0.5)
+        bg.setFill()
+        path.fill()
+        border.setStroke()
+        path.lineWidth = 1.15
+        path.stroke()
+
+        ctx.setFillColor(dot.cgColor)
+        ctx.fillEllipse(in: CGRect(x: px + 8, y: py + (ph - 6) * 0.5, width: 6, height: 6))
+
+        let textX = px + 18
+        let textY = py + (ph - ceil(sz.height)) * 0.5 - 0.5
+        ns.draw(in: CGRect(x: textX, y: textY, width: pw - 24, height: ceil(sz.height) + 2), withAttributes: attrs)
+        ctx.restoreGState()
+    }
+
     private func drawBubble(ctx: CGContext, text: String, speaker: Int, alpha: CGFloat, isAlert: Bool) {
         let lSize = logicalSize
         let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
@@ -1041,6 +1599,10 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusMenu: NSMenu!
     private var timer: Timer?
     private let sprites = SpriteStore()
+    private let codexMonitor = CodexMonitor()
+    private var codex = CodexSnapshot()
+    private var lastCodexPollAt: Double = -100
+    private var wasCodexBusy = false
     private var settings = MacPetSettings()
     private let settingsURL: URL
 
@@ -1152,7 +1714,11 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
-        say("✨ 哈基米 · Astra · 千问（Mac 离线纯玩版）报道！右键可切换自由拆分与互动哦～", speaker: 0, seconds: 5.5)
+        say("✨ 哈基米 · Astra · 千问（macOS 原生版）报道！支持自由拆分与本地 Codex 状态联动哦～", speaker: 0, seconds: 5.5)
+
+        if settings.codexSync {
+            triggerCodexPoll(force: true)
+        }
 
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             self?.tick()
@@ -1513,6 +2079,10 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if duoNapActive { endDuoNap(startled: true); return }
+        if stages[panelIndex].isCodexPillHit(at: viewPoint) {
+            announceCodexStatus(refresh: true)
+            return
+        }
         if let idx = downPetIdx ?? stages[panelIndex].petIndex(at: viewPoint) {
             petCompanion(idx, stageIdx: panelIndex, at: t)
         }
@@ -1745,6 +2315,12 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for st in stages { st.pomoBannerText = "" }
         }
 
+        // Poll local Codex sessions + rate limits on background queue (zero UI blocking)
+        if settings.codexSync && t - lastCodexPollAt >= 2.0 {
+            lastCodexPollAt = t
+            triggerCodexPoll(force: false)
+        }
+
         // System-wide idle time across mouse, clicks, keyboard & scroll (polled every 0.5s).
         // Note: CGEventType(rawValue: UInt32.max) returns nil in Swift's strict CGEventType enum.
         if t - lastIdleCheckAt >= 0.5 {
@@ -1752,11 +2328,12 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             cachedIdleSec = systemIdleSeconds()
         }
         let idleSec = cachedIdleSec
+        let codexBusyLive = settings.codexSync && mode == "live" && codex.isBusy
         if duoNapActive {
             let expired = duoNapManual && (t - duoNapStart >= 14.0)
             let moved = !duoNapManual && idleSec < 1.5
-            if expired || moved || isSplitActive { endDuoNap(startled: moved) }
-        } else if !isSplitActive && settings.autoNap && mode == "live" && duoKind == 0 && idleSec >= 300 && petVisible[0] && petVisible[1] {
+            if expired || moved || isSplitActive || codexBusyLive { endDuoNap(startled: moved) }
+        } else if !isSplitActive && !codexBusyLive && settings.autoNap && mode == "live" && duoKind == 0 && idleSec >= 300 && petVisible[0] && petVisible[1] {
             startDuoNap(manual: false)
         }
 
@@ -1779,7 +2356,7 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
             }
-        } else if !isSplitActive && !duoNapActive && mode == "live" && t >= nextDuoAt && petVisible[0] && petVisible[1] {
+        } else if !isSplitActive && !duoNapActive && !codexBusyLive && mode == "live" && t >= nextDuoAt && petVisible[0] && petVisible[1] {
             triggerDuo(0, manual: false)
         }
 
@@ -1867,6 +2444,16 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pose = "empty"
                 } else if effectiveMode == "empty" {
                     pose = "aba"
+                } else if i == 1 && settings.codexSync && codex.hasData {
+                    if codex.isExhausted {
+                        pose = "aba"
+                    } else if codex.isBusy {
+                        pose = "working"
+                    } else if codex.isLowIdle {
+                        pose = "empty"
+                    } else {
+                        pose = "happy"
+                    }
                 } else {
                     pose = "happy"
                 }
@@ -1992,6 +2579,9 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let rem = bubbleUntil - t
         let bAlpha: CGFloat = rem <= 0 ? 0 : CGFloat(min(1.0, rem / 0.35))
 
+        let pillInfo = currentCodexPill()
+        let pulse: CGFloat = codexBusyLive ? CGFloat(0.5 + 0.5 * sin(t * 4.2)) : 0
+
         for st in activeStages {
             st.petImages = imgs
             st.petOffsets = offs
@@ -2008,9 +2598,90 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             st.soloKind = soloKind
             st.soloAge = t - soloStart
             st.soloDuration = soloDuration
+            st.codexPillText = pillInfo.0
+            st.codexPillTone = pillInfo.1
+            st.codexWorkingPulse = pulse
             st.bubbleAlpha = bAlpha
             st.needsDisplay = true
         }
+    }
+
+    private func triggerCodexPoll(force: Bool) {
+        codexMonitor.poll(force: force) { [weak self] snap in
+            guard let self = self else { return }
+            let prevBusy = self.wasCodexBusy
+            self.codex = snap
+            let nowBusy = self.settings.codexSync && snap.isBusy
+            self.wasCodexBusy = nowBusy
+            if prevBusy && !nowBusy && self.mode == "live" && self.petVisible[1] {
+                let t = self.nowSec()
+                self.tempPose[1] = "cheer"
+                self.tempPoseUntil[1] = t + 2.5
+                self.lookTarget[1] = -1
+                let stageIdx = self.isSplitActive ? 1 : 0
+                if let c = self.stages[stageIdx].slotCenter(forPet: 1) {
+                    self.spawnSparks(onStage: stageIdx, at: CGPoint(x: c.x, y: c.y + 36),
+                                     color: NSColor(calibratedRed: 0.56, green: 0.98, blue: 0.88, alpha: 1), count: 8)
+                }
+                self.say("✨ Codex 任务完成啦，星光收工✧", speaker: 1, seconds: 4.0)
+            }
+        }
+    }
+
+    private func currentCodexPill() -> (String, Int) {
+        guard settings.codexSync && codex.hasData else { return ("", 0) }
+        let f = codex.fiveRemaining
+        let w = codex.weekRemaining
+        if codex.isExhausted {
+            return ("星光耗尽 · 0%", 3)
+        }
+        if codex.isBusy {
+            if f >= 0 { return ("干活中 · 5h \(f)%", 1) }
+            if w >= 0 { return ("干活中 · 周 \(w)%", 1) }
+            return ("Codex 干活中", 1)
+        }
+        let tone = (f >= 0 && f <= 25) || (w >= 0 && w <= 25) ? 2 : 0
+        if f >= 0 && w >= 0 { return ("5h \(f)% · 周 \(w)%", tone) }
+        if f >= 0 { return ("5h \(f)%", tone) }
+        if w >= 0 { return ("周 \(w)%", tone) }
+        return ("Codex 待机", 0)
+    }
+
+    private func formatResetDelta(_ date: Date?) -> String {
+        guard let d = date else { return "" }
+        let sec = Int(d.timeIntervalSinceNow)
+        if sec <= 0 { return "即将重置" }
+        let days = sec / 86400
+        let hrs = (sec % 86400) / 3600
+        let mins = (sec % 3600) / 60
+        if days > 0 { return "\(days)天\(hrs)小时后" }
+        if hrs > 0 { return "\(hrs)小时\(mins)分后" }
+        return "\(max(1, mins))分钟后"
+    }
+
+    private func announceCodexStatus(refresh: Bool) {
+        if refresh && settings.codexSync {
+            triggerCodexPoll(force: true)
+        }
+        guard settings.codexSync else {
+            say("🌙 Codex 状态同步已关闭，可在右键菜单重新开启哦✧", speaker: 1, seconds: 3.8)
+            return
+        }
+        guard codex.hasData else {
+            say("🌙 暂未检测到 ~/.codex/sessions 会话或 codex CLI，继续纯玩模式✧", speaker: 1, seconds: 4.5)
+            return
+        }
+        var parts: [String] = []
+        parts.append(codex.isBusy ? "⚡ Codex 运行中" : "🌙 Codex 待机")
+        if !codex.model.isEmpty { parts.append(codex.model) }
+        if codex.fiveRemaining >= 0 {
+            let r = formatResetDelta(codex.fiveReset)
+            parts.append("5h \(codex.fiveRemaining)%" + (r.isEmpty ? "" : "(\(r))"))
+        }
+        if codex.weekRemaining >= 0 {
+            parts.append("周 \(codex.weekRemaining)%")
+        }
+        say(parts.joined(separator: " · "), speaker: 1, seconds: 5.0)
     }
 
     private func systemIdleSeconds() -> Double {
@@ -2061,6 +2732,57 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if isSplitActive {
             m.addItem(makeItem("📐 重置拆分排布") { [weak self] in self?.resetPositions() })
         }
+        m.addItem(.separator())
+
+        let codexRoot = NSMenuItem(title: "🌙 Codex 实况状态", action: nil, keyEquivalent: "")
+        let codexSub = NSMenu()
+        let statusLine: String
+        if !settings.codexSync {
+            statusLine = "⚪ 已关闭同步（离线纯玩）"
+        } else if !codex.hasData {
+            statusLine = "⚪ 未检测到本地 Codex 会话"
+        } else {
+            let stateTag = codex.isExhausted ? "🔴 星光耗尽" : (codex.isBusy ? "⚡ 运行中" : "🟢 待机中")
+            let mTag = codex.model.isEmpty ? "" : " · \(codex.model)"
+            statusLine = "\(stateTag)\(mTag)"
+        }
+        let infoItem = NSMenuItem(title: statusLine, action: nil, keyEquivalent: "")
+        infoItem.isEnabled = false
+        codexSub.addItem(infoItem)
+        if settings.codexSync && codex.hasData {
+            var quotaParts: [String] = []
+            if codex.fiveRemaining >= 0 {
+                let r = formatResetDelta(codex.fiveReset)
+                quotaParts.append("5h 剩余 \(codex.fiveRemaining)%" + (r.isEmpty ? "" : " · \(r)重置"))
+            }
+            if codex.weekRemaining >= 0 {
+                let r = formatResetDelta(codex.weekReset)
+                quotaParts.append("周剩余 \(codex.weekRemaining)%" + (r.isEmpty ? "" : " · \(r)重置"))
+            }
+            if !quotaParts.isEmpty {
+                let qItem = NSMenuItem(title: "✦ " + quotaParts.joined(separator: " / "), action: nil, keyEquivalent: "")
+                qItem.isEnabled = false
+                codexSub.addItem(qItem)
+            }
+        }
+        codexSub.addItem(.separator())
+        codexSub.addItem(makeItem("🔗 同步本地 Codex 状态（Astra 自动联动）", checked: settings.codexSync) { [weak self] in
+            guard let s = self else { return }
+            s.settings.codexSync.toggle()
+            s.saveSettings()
+            if s.settings.codexSync {
+                s.triggerCodexPoll(force: true)
+                s.say("🌙 已开启 Codex 实况联动，正在读取本地会话与额度✧", speaker: 1, seconds: 4.0)
+            } else {
+                s.wasCodexBusy = false
+                s.say("🌙 已关闭 Codex 联动，切换为纯玩模式✧", speaker: 1, seconds: 3.6)
+            }
+        })
+        codexSub.addItem(makeItem("🔄 立即刷新 Codex 状态") { [weak self] in
+            self?.announceCodexStatus(refresh: true)
+        })
+        codexRoot.submenu = codexSub
+        m.addItem(codexRoot)
         m.addItem(.separator())
 
         let duoRoot = NSMenuItem(title: "💞 哈基米 × Astra 双人互动", action: nil, keyEquivalent: "")
@@ -2179,6 +2901,7 @@ final class ClosureMenuItem: NSMenuItem {
     @objc private func fire() { handler() }
 }
 
+signal(SIGPIPE, SIG_IGN)
 let app = NSApplication.shared
 app.setActivationPolicy(.accessory)
 let controller = PetAppController()

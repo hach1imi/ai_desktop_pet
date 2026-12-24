@@ -26,7 +26,8 @@ sleep 0.3
 rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RES_DIR"
 
-echo "Compiling ${APP_NAME} (macOS Native Swift / AppKit)..."
+ARCH="$(uname -m)"
+echo "Compiling ${APP_NAME} (macOS Native Swift / AppKit, arch=${ARCH})..."
 swiftc -O -swift-version 5 \
   -framework Cocoa \
   -framework QuartzCore \
@@ -73,7 +74,7 @@ cat > "$CONTENTS/Info.plist" <<PLIST
   <key>CFBundleName</key>
   <string>HakimiPetOffline</string>
   <key>CFBundleDisplayName</key>
-  <string>哈基米 · Astra · 千问（离线纯玩版）</string>
+  <string>哈基米 · Astra · 千问（macOS 版）</string>
   <key>CFBundleIdentifier</key>
   <string>local.hakimipet.offline</string>
   <key>CFBundleVersion</key>
