@@ -83,6 +83,7 @@ namespace HakimiDesktopPet
 
         private bool DuoReady(bool manual)
         {
+            if (IsSplitActive) return false;
             if (_slots[0] == null || _slots[1] == null) return false;
             if (_slots[0].Visibility != Visibility.Visible || _slots[1].Visibility != Visibility.Visible) return false;
             if (_dragging || _airborne) return false;
@@ -101,7 +102,12 @@ namespace HakimiDesktopPet
         {
             if (!DuoReady(manual))
             {
-                if (manual) SayExtra("💞 需要哈基米和 Astra 同时在桌面空闲时才能演双人互动哦～", "duo/busy", 3.8);
+                if (manual)
+                {
+                    SayExtra(IsSplitActive
+                        ? "💞 当前是自由拆分模式，取消勾选「自由拆分」合体后就能一起演双人互动哦～"
+                        : "💞 需要哈基米和 Astra 同时在桌面空闲时才能演双人互动哦～", "duo/busy", 4.0);
+                }
                 return;
             }
             if (_soloKind != 0)
@@ -203,7 +209,7 @@ namespace HakimiDesktopPet
                 bool expired = _duoNapManual && (t - _duoNapStart >= 14.0);
                 bool userMoved = !_duoNapManual && lastTick != _duoNapInputTick && idleMs < 2000;
                 bool touched = (t - _acts[0].Touch < 0.35) || (t - _acts[1].Touch < 0.35);
-                bool interrupted = _dragging || _airborne || touched || _slots[0].Visibility != Visibility.Visible || _slots[1].Visibility != Visibility.Visible
+                bool interrupted = _dragging || _airborne || IsSplitActive || touched || _slots[0].Visibility != Visibility.Visible || _slots[1].Visibility != Visibility.Visible
                     || IsSeatAway(0) || IsSeatAway(1)
                     || (!Free(_acts[0].Mood) || !Free(_acts[1].Mood));
                 if (expired || userMoved || interrupted)
@@ -226,7 +232,7 @@ namespace HakimiDesktopPet
             if (_duoKind != 0)
             {
                 double age = t - _duoStart;
-                if (age >= _duoDuration || _dragging || _airborne
+                if (age >= _duoDuration || _dragging || _airborne || IsSplitActive
                     || _slots[0].Visibility != Visibility.Visible || _slots[1].Visibility != Visibility.Visible
                     || IsSeatAway(0) || IsSeatAway(1))
                 {

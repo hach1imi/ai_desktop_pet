@@ -303,9 +303,17 @@ namespace HakimiDesktopPet
             _ctxBarFill.Background = activeIdx==2
                 ? new LinearGradientBrush(Hex("#4D8FF8"), Hex(PorcelainGold), 0)
                 : new LinearGradientBrush(Hex(activeIdx==1 ? "#41B4C8" : "#9979FF"), Hex(activeIdx==1 ? Jade : "#89D3FF"), 0);
+            ApplySplitLayout();
         }
         private void PositionBubble()
         {
+            if (IsSplitActive)
+            {
+                _speechTail.Margin = new Thickness(0, -1, 0, 0);
+                _bubbleShift.X = 0;
+                SyncSplitBubbles();
+                return;
+            }
             int speaker = _extraSpeaker < 0 ? FocusedIndex : _extraSpeaker;
             bool pair = DisplayPair;
             _speechTail.Margin = new Thickness(pair ? 0 : 82, -1, 0, 0);
@@ -315,6 +323,14 @@ namespace HakimiDesktopPet
         // Float a miniature of the real jar in the gap without adding a grid column.
         private void PositionJar(bool peek)
         {
+            if (IsSplitActive)
+            {
+                _jarPeeking = false;
+                _star.Visibility = Visibility.Visible;
+                _star.RenderTransform = Transform.Identity;
+                _star.Margin = new Thickness(-14, 0, 0, 7);
+                return;
+            }
             bool pair=DisplayPair, trio=pair && IsQwenVisible;
             peek = peek && trio;
             _jarPeeking = peek;
@@ -340,7 +356,12 @@ namespace HakimiDesktopPet
             _slots[n]=slot;
             var box = new Viewbox {Child=actor,Stretch=Stretch.Uniform,VerticalAlignment=VerticalAlignment.Top};
             slot.Children.Add(box);
-            var tag=MakeMiniChip("","点击收起或固定面板");
+            var tag=MakeMiniChip("",
+#if OFFLINE_MODE
+                "点击互动 · 按住拖动");
+#else
+                "点击收起或固定面板");
+#endif
             tag.VerticalAlignment=VerticalAlignment.Bottom;
             tag.HorizontalAlignment=HorizontalAlignment.Center;
             tag.Background=BrushOf("#F01B192D");
@@ -354,7 +375,11 @@ namespace HakimiDesktopPet
             _tags[n].FontWeight=FontWeights.SemiBold;
             // A nameplate is also the prop shortcut when the jar is hidden in trio mode.
             AttachDragAndClick(tag,n==1?"star":n==2?"tea":"bowl");
+#if OFFLINE_MODE
+            if(n==1) tag.ToolTip="连点三次向 Astra 许愿 · 按住拖动";
+#else
             if(n==1) tag.ToolTip="点击切换面板，连点三次向 Astra 许愿";
+#endif
             Watch(tag);
             slot.Children.Add(tag);
             return slot;
@@ -369,7 +394,11 @@ namespace HakimiDesktopPet
                 Margin = new Thickness(0, 0, 0, 7),
                 Cursor = Cursors.Hand,
                 Background = Brushes.Transparent,
+#if OFFLINE_MODE
+                ToolTip = "星晶许愿瓶 · 连点三次向 Astra 许愿 · 按住拖动"
+#else
                 ToolTip = "星晶许愿瓶 · 点击切换面板，连点三次向 Astra 许愿"
+#endif
             };
 
             var c = new Canvas
@@ -589,7 +618,12 @@ namespace HakimiDesktopPet
         }
         private Grid MakeDragon()
         {
-            var host=new Grid {Width=186,Height=194,Cursor=Cursors.Hand,ToolTip="Astra · 点我查看 Codex 详情，按住拖动"};
+            var host=new Grid {Width=186,Height=194,Cursor=Cursors.Hand,
+#if OFFLINE_MODE
+                ToolTip="Astra · 左键摸头互动 · 按住拖动 · 右键打开菜单"};
+#else
+                ToolTip="Astra · 点我查看 Codex 详情，按住拖动"};
+#endif
             var transforms=new TransformGroup();
             transforms.Children.Add(_bounce);
             transforms.Children.Add(_acts[1].Lean);
@@ -645,6 +679,23 @@ namespace HakimiDesktopPet
             if (sprite == null)
             {
                 _missingArt.Add(file);
+                string opposite = file.EndsWith("_look_left.png", StringComparison.OrdinalIgnoreCase)
+                    ? file.Substring(0, file.Length - "_look_left.png".Length) + "_look_right.png"
+                    : file.EndsWith("_look_right.png", StringComparison.OrdinalIgnoreCase)
+                        ? file.Substring(0, file.Length - "_look_right.png".Length) + "_look_left.png"
+                        : null;
+                if (opposite != null)
+                {
+                    BitmapSource src = TryArt(opposite);
+                    if (src != null)
+                    {
+                        var tb = new TransformedBitmap(src, new ScaleTransform(-1, 1));
+                        tb.Freeze();
+                        _missingArt.Remove(file);
+                        _art[file] = tb;
+                        return tb;
+                    }
+                }
                 return null;
             }
             _art[file] = sprite;

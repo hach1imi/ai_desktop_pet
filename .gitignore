@@ -1,9 +1,12 @@
 # Runtime state, local overrides and old manual snapshots
 /settings.json
+/settings_offline.json
 /config.json
 /config.local.json
 /backup-*/
 /.build-*/
+/mac/*.app/
+/mac/.AppIcon.iconset/
 *.local.*
 *.log
 *.jsonl

@@ -491,7 +491,7 @@ namespace HakimiDesktopPet
                 if(j==0 && hakimiHissed) continue;
                 if(j==2 && qwenHuffed) continue;
                 var other=_acts[j];
-                int direction=Math.Sign(i-j);
+                int direction=RelativeDirection(j, i);
                 if (other.Direction!=direction || now>=other.LookEnd)
                 {
                     other.Direction=direction;
@@ -508,6 +508,23 @@ namespace HakimiDesktopPet
             }
         }
 
+        private int RelativeDirection(int observer, int target)
+        {
+            int fallback = Math.Sign(target - observer);
+            if (observer < 0 || observer > 2 || target < 0 || target > 2 || observer == target) return fallback;
+            Grid sObs = _slots[observer], sTgt = _slots[target];
+            if (sObs == null || sTgt == null || !sObs.IsVisible || !sTgt.IsVisible) return fallback;
+            try
+            {
+                double ox = sObs.PointToScreen(new Point(sObs.ActualWidth * 0.5, sObs.ActualHeight * 0.5)).X;
+                double tx = sTgt.PointToScreen(new Point(sTgt.ActualWidth * 0.5, sTgt.ActualHeight * 0.5)).X;
+                double dx = tx - ox;
+                if (Math.Abs(dx) > 12.0) return dx > 0 ? 1 : -1;
+            }
+            catch { }
+            return fallback;
+        }
+
         private void TickLook(int i, double t, bool visible)
         {
             var a=_acts[i];
@@ -519,6 +536,8 @@ namespace HakimiDesktopPet
                 if(turned) ApplyPose(i,t);
                 return;
             }
+            int liveDir = RelativeDirection(i, a.LookTarget);
+            if (liveDir != 0) a.Direction = liveDir;
             if(t<a.Look || a.Facing==a.Direction) return;
             a.Facing=a.Direction;
             a.Touch=-100;
@@ -1206,7 +1225,7 @@ namespace HakimiDesktopPet
         {
             if (observer == target || _slots[observer].Visibility != Visibility.Visible || _slots[target].Visibility != Visibility.Visible) return;
             var a = _acts[observer];
-            int dir = Math.Sign(target - observer);
+            int dir = RelativeDirection(observer, target);
             a.Direction = dir;
             a.LookTarget = target;
             a.NoticeAt = a.Look = now;

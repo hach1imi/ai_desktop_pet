@@ -64,6 +64,11 @@ namespace HakimiDesktopPet
         public bool Dragon = true;
         public int ActivePet = -1;
         public string QwenShow = "auto"; // auto | always | hidden
+        public bool SplitMode = false;
+        public double AstraLeft = double.NaN;
+        public double AstraTop = double.NaN;
+        public double QwenLeft = double.NaN;
+        public double QwenTop = double.NaN;
         public int CachedWeeklyPct = -1;
         public string CachedWeeklyResetIso = "";
         public int CachedShortPct = -1;
@@ -232,7 +237,9 @@ namespace HakimiDesktopPet
         private DateTime _alertUntil;
         private MenuItem _pomoStatus, _pomoCancel;
         private int _shownSeconds = -1;
+#if !OFFLINE_MODE
         private DispatcherTimer _codexTimer, _pollTimer;
+#endif
         private Polygon _speechTail;
         private TextBlock _speechText;
 
@@ -258,6 +265,7 @@ namespace HakimiDesktopPet
         // Animation & Drag state
         private readonly Stopwatch _animClock = Stopwatch.StartNew();
         private bool _pointerDown = false;
+        private Window _dragWin;
         private bool _dragging = false;
         private string _clickTarget = "";
         private NativeMethods.POINT _downCursor;
@@ -272,12 +280,25 @@ namespace HakimiDesktopPet
         {
             _baseDir = AppDomain.CurrentDomain.BaseDirectory;
             _spritesDir = System.IO.Path.Combine(_baseDir, "sprites");
+#if OFFLINE_MODE
+            _settingsPath = System.IO.Path.Combine(_baseDir, "settings_offline.json");
+#else
             _settingsPath = System.IO.Path.Combine(_baseDir, "settings.json");
+#endif
 
             ParseArgs(args);
             LoadSettings();
-
+#if OFFLINE_MODE
+            _settings.HudPinned = false;
+            _settings.HoverShowHud = false;
+            _settings.AstraNight = false;
+            _settings.HakimiDock = false;
+            if (string.IsNullOrEmpty(_settings.QwenShow) || _settings.QwenShow == "auto")
+                _settings.QwenShow = "always";
+            Title = "哈基米 · Astra · 千问（离线纯玩版）";
+#else
             Title = "哈基米 · Astra · 千问大小姐";
+#endif
             if (!string.IsNullOrEmpty(_dumpPreviewPath))
             {
                 ShowActivated = false;
@@ -361,6 +382,7 @@ namespace HakimiDesktopPet
             {
                 _settings.Left = _showcase ? _oldLeft : Left;
                 _settings.Top = _showcase ? _oldTop : Top;
+                SaveSplitPodPositions();
                 string raw = _json.Serialize(_settings);
                 File.WriteAllText(_settingsPath, raw, Encoding.UTF8);
             }
@@ -732,7 +754,11 @@ namespace HakimiDesktopPet
                 Margin = new Thickness(0, 0, -6, 12),
                 Cursor = Cursors.Hand,
                 Background = Brushes.Transparent, // clickable across bowl bounding box
+#if OFFLINE_MODE
+                ToolTip = "小鱼干猫盆 · 左键戳一下互动 · 按住可拖拽 · 右键打开菜单"
+#else
                 ToolTip = "左键点猫盆：展开/收起监控面板 · 按住可拖拽桌宠 · 右键打开菜单"
+#endif
             };
 
             _bowlRotate = new RotateTransform(0, 62, 56);
@@ -1146,9 +1172,10 @@ namespace HakimiDesktopPet
                 _pointerDown = true;
                 _dragging = false;
                 _clickTarget = targetName;
+                _dragWin = Window.GetWindow(el) ?? this;
                 NativeMethods.GetCursorPos(out _downCursor);
-                _downLeft = Left;
-                _downTop = Top;
+                _downLeft = _dragWin.Left;
+                _downTop = _dragWin.Top;
                 if (!el.CaptureMouse()) { CancelDrag(); return; }
                 e.Handled = true;
             };
@@ -1173,15 +1200,16 @@ namespace HakimiDesktopPet
                 if (_dragging)
                 {
                     TrackWindowShake(cur.X, _animClock.Elapsed.TotalSeconds);
-                    PresentationSource src = PresentationSource.FromVisual(this);
+                    Window targetWin = _dragWin ?? this;
+                    PresentationSource src = PresentationSource.FromVisual(targetWin);
                     double dpiX = 1.0, dpiY = 1.0;
                     if (src != null && src.CompositionTarget != null)
                     {
                         dpiX = src.CompositionTarget.TransformToDevice.M11;
                         dpiY = src.CompositionTarget.TransformToDevice.M22;
                     }
-                    Left = _downLeft + (dxPx / dpiX);
-                    Top = _downTop + (dyPx / dpiY);
+                    targetWin.Left = _downLeft + (dxPx / dpiX);
+                    targetWin.Top = _downTop + (dyPx / dpiY);
                 }
             };
 
@@ -1218,7 +1246,9 @@ namespace HakimiDesktopPet
                     double clickAt = _animClock.Elapsed.TotalSeconds;
                     // The first two taps cancel each other's pin change.
                     if (_clickTarget=="star" && TryWish(clickAt)) return;
+#if !OFFLINE_MODE
                     ToggleHudPin();
+#endif
                     ReactToProp(_clickTarget,clickAt);
                     }
                     else if (_clickTarget == "bubble") CycleQuip(true);
@@ -1243,6 +1273,9 @@ namespace HakimiDesktopPet
 
         private void ToggleHudPin()
         {
+#if OFFLINE_MODE
+            return;
+#else
             _settings.HudPinned = !_settings.HudPinned;
             if (_pinBtnText != null) _pinBtnText.Text = _settings.HudPinned ? "已固定" : "悬停";
             SaveSettings();
@@ -1250,6 +1283,7 @@ namespace HakimiDesktopPet
                 ? "面板固定好啦。"
                 : "面板收好啦，右键可以再打开。");
             UpdateHudVisibility();
+#endif
         }
 
         private void ShowSpeechTemporarily(string line)
@@ -1304,6 +1338,64 @@ namespace HakimiDesktopPet
             pair.Click+=(s,e)=>CycleDisplayMode();
             cm.Items.Add(pair);
 
+            MenuItem splitItem = new MenuItem
+            {
+                Header = "🧩 自由拆分 · 独立拖动各角色",
+                IsCheckable = true,
+                IsChecked = _settings.SplitMode,
+                IsEnabled = DisplayPair
+            };
+            splitItem.Click += (s, e) => ToggleSplitMode(!_settings.SplitMode);
+            cm.Items.Add(splitItem);
+            if (IsSplitActive)
+            {
+                MenuItem reAlign = new MenuItem { Header = "📐 重置拆分排布" };
+                reAlign.Click += (s, e) => ResetSplitPositions();
+                cm.Items.Add(reAlign);
+            }
+
+#if OFFLINE_MODE
+            MenuItem qToggle = new MenuItem { Header = "🧋 显示千问大小姐（三人同屏）", IsCheckable = true, IsChecked = (_settings.QwenShow != "hidden") };
+            qToggle.Click += (s, e) => SetQwenShowMode(_settings.QwenShow == "hidden" ? "always" : "hidden");
+            cm.Items.Add(qToggle);
+
+            MenuItem focusMenu = new MenuItem { Header = "✨ 切换焦点角色" };
+            MenuItem fCat = new MenuItem { Header = "哈基米", IsCheckable = true, IsChecked = (FocusedIndex == 0) };
+            fCat.Click += (s, e) => SelectPetIndex(0);
+            focusMenu.Items.Add(fCat);
+            MenuItem fDra = new MenuItem { Header = "Astra", IsCheckable = true, IsChecked = (FocusedIndex == 1) };
+            fDra.Click += (s, e) => SelectPetIndex(1);
+            focusMenu.Items.Add(fDra);
+            MenuItem fQwn = new MenuItem { Header = "千问大小姐", IsCheckable = true, IsChecked = (FocusedIndex == 2) };
+            fQwn.Click += (s, e) => { if (!IsQwenVisible) SetQwenShowMode("always"); SelectPetIndex(2); };
+            focusMenu.Items.Add(fQwn);
+            cm.Items.Add(focusMenu);
+
+            MenuItem bubbleItem = new MenuItem
+            {
+                Header = "💬 显示桌宠气泡",
+                IsCheckable = true,
+                IsChecked = _settings.ShowBubble
+            };
+            bubbleItem.Click += (s, e) =>
+            {
+                _settings.ShowBubble = !_settings.ShowBubble;
+                SaveSettings();
+                UpdateBubbleVisibility();
+            };
+            cm.Items.Add(bubbleItem);
+
+            cm.Items.Add(new Separator());
+
+            MenuItem modeMenu = new MenuItem { Header = "🎭 姿态 / 表情切换" };
+            AddModeItem(modeMenu, "日常待机", "live");
+            AddModeItem(modeMenu, "三人动作连播 · 18 秒", "show");
+            AddModeItem(modeMenu, "一起干活 · 基米反重力倒挂", "working");
+            AddModeItem(modeMenu, "委屈猫和抱枕龙", "low");
+            AddModeItem(modeMenu, "阿巴阿巴发呆", "empty");
+            AddModeItem(modeMenu, "哈气和抱星枕", "rest");
+            cm.Items.Add(modeMenu);
+#else
             MenuItem qwenMenu = new MenuItem { Header = "🧋 千问大小姐登场方式" };
             MenuItem qAuto = new MenuItem { Header = "随本地 Qwen 启停自动登场（推荐）", IsCheckable = true, IsChecked = (_settings.QwenShow == "auto") };
             qAuto.Click += (s, e) => SetQwenShowMode("auto");
@@ -1382,6 +1474,7 @@ namespace HakimiDesktopPet
             AddModeItem(modeMenu, "0% · 阿巴阿巴", "empty");
             AddModeItem(modeMenu, "原版 0% · 哈气和抱枕", "rest");
             cm.Items.Add(modeMenu);
+#endif
 
             MenuItem xmasMenu = new MenuItem { Header = "🎄 圣诞节彩蛋" };
             MenuItem hatItem = new MenuItem { Header = "🎅 戴上圣诞帽", IsCheckable = true, IsChecked = _xmasHats };
@@ -1463,6 +1556,7 @@ namespace HakimiDesktopPet
             {
                 _settings.AlwaysOnTop = !_settings.AlwaysOnTop;
                 Topmost = _settings.AlwaysOnTop;
+                SyncSplitTopmostAndScale();
                 SaveSettings();
             };
             cm.Items.Add(topItem);
@@ -1506,6 +1600,7 @@ namespace HakimiDesktopPet
                 _settings.Scale = scale;
                 _rootScale.ScaleX = scale;
                 _rootScale.ScaleY = scale;
+                SyncSplitTopmostAndScale();
                 ClampToDesktop();
                 SaveSettings();
             };
@@ -1518,7 +1613,11 @@ namespace HakimiDesktopPet
             try
             {
                 _trayIcon = new Forms.NotifyIcon();
+#if OFFLINE_MODE
+                _trayIcon.Text = "哈基米 · Astra · 千问（离线纯玩版）";
+#else
                 _trayIcon.Text = "哈基米 · Astra · 千问大小姐桌宠";
+#endif
                 string icoPath = System.IO.Path.Combine(_spritesDir, "logo.ico");
                 if (File.Exists(icoPath))
                 {
@@ -1531,6 +1630,13 @@ namespace HakimiDesktopPet
 
                 Forms.ContextMenuStrip strip = new Forms.ContextMenuStrip();
                 strip.Items.Add("🔄 切换 双人 / 三人 / 单人", null, (s,e)=>Dispatcher.BeginInvoke((Action)CycleDisplayMode));
+                strip.Items.Add("🧩 切换 自由拆分 / 合体同框", null, (s,e)=>Dispatcher.BeginInvoke((Action)(()=>ToggleSplitMode(!_settings.SplitMode))));
+#if OFFLINE_MODE
+                strip.Items.Add("💞 随机双人互动", null, (s, e) => Dispatcher.BeginInvoke((Action)(() => TriggerDuo(_animClock.Elapsed.TotalSeconds, 0, true))));
+                strip.Items.Add("✨ 随机单人小动作", null, (s, e) => Dispatcher.BeginInvoke((Action)(() => TriggerSolo(_animClock.Elapsed.TotalSeconds, 0, true))));
+                strip.Items.Add("🎭 三人动作连播 · 18 秒", null, (s, e) => Dispatcher.BeginInvoke((Action)(() => SelectMode("show"))));
+                strip.Items.Add("🟢 恢复日常待机", null, (s, e) => Dispatcher.BeginInvoke((Action)(() => SelectMode("live"))));
+#else
                 strip.Items.Add("🧋 千问大小姐：随 Qwen 自动登场", null, (s,e)=>Dispatcher.BeginInvoke((Action)(()=>SetQwenShowMode("auto"))));
                 strip.Items.Add("✨ 千问大小姐：常驻三人同屏", null, (s,e)=>Dispatcher.BeginInvoke((Action)(()=>SetQwenShowMode("always"))));
                 strip.Items.Add("刷新 Gemini / Codex / Qwen 状态", null, (s, e) => Dispatcher.BeginInvoke((Action)(()=>{ RefreshBoth(); PollQwenDetailed(true); })));
@@ -1538,6 +1644,7 @@ namespace HakimiDesktopPet
                 strip.Items.Add("🎭 三人动作连播 · 18 秒", null, (s, e) => Dispatcher.BeginInvoke((Action)(() => SelectMode("show"))));
                 strip.Items.Add("💧 试玩 0% · 阿巴阿巴", null, (s, e) => Dispatcher.BeginInvoke((Action)(() => SelectMode("empty"))));
                 strip.Items.Add("🟢 恢复实况跟随", null, (s, e) => Dispatcher.BeginInvoke((Action)(() => SelectMode("live"))));
+#endif
                 strip.Items.Add("↘ 归位到右侧屏幕右下角", null, (s, e) => Dispatcher.BeginInvoke((Action)PlaceAtBottomRight));
                 strip.Items.Add(new Forms.ToolStripSeparator());
                 strip.Items.Add("❌ 退出桌宠", null, (s, e) => Dispatcher.BeginInvoke((Action)Close));
@@ -1615,12 +1722,18 @@ namespace HakimiDesktopPet
             // Start 60fps gentle zero-gravity float & hover timer
             CompositionTarget.Rendering += OnFrameRender;
 
+#if OFFLINE_MODE
+            RefreshUiFromState();
+            SyncSplitPodWindows();
+            if (string.IsNullOrEmpty(_dumpPreviewPath)) WarmArt();
+#else
             TriggerCodex(true);
             // Initial telemetry kick
             TriggerTranscriptRefresh();
             TriggerQwenCheck();
             TriggerAgyRefresh(true);
             RefreshUiFromState();
+            SyncSplitPodWindows();
             if (string.IsNullOrEmpty(_dumpPreviewPath))
             {
                 WarmArt();
@@ -1643,6 +1756,7 @@ namespace HakimiDesktopPet
                 RefreshUiFromState();
             };
             _pollTimer.Start();
+#endif
 
             // Optional automated screenshot dump mode for verification
             if (!string.IsNullOrEmpty(_dumpPreviewPath))
@@ -1669,6 +1783,11 @@ namespace HakimiDesktopPet
 
         private void PlaceAtBottomRight()
         {
+            if (IsSplitActive)
+            {
+                ResetSplitPositions();
+                return;
+            }
             UpdateLayout();
             Rect work = GetPreferredRightMonitorWorkArea();
             Left = Math.Max(work.Left + 10, work.Right - ActualWidth - 14);
@@ -1705,11 +1824,15 @@ namespace HakimiDesktopPet
 
         private void OnWindowClosing(object sender, System.ComponentModel.CancelEventArgs e)
         {
+            SaveSettings();
+            CloseSplitPods();
             StopHakimiDock();
             StopNight();
             CompositionTarget.Rendering -= OnFrameRender;
+#if !OFFLINE_MODE
             if (_codexTimer != null) _codexTimer.Stop();
             if (_pollTimer != null) _pollTimer.Stop();
+#endif
             if (_trayIcon != null)
             {
                 _trayIcon.Visible = false;
@@ -1819,15 +1942,26 @@ namespace HakimiDesktopPet
 
         private void UpdateHudVisibility()
         {
+#if OFFLINE_MODE
+            _hudCard.Visibility = Visibility.Collapsed;
+            UpdateBubbleVisibility();
+#else
             bool show = _settings.HudPinned || (_settings.HoverShowHud && _isHoveringActor);
             // Visibility.Hidden preserves layout height so Hakimi NEVER jumps on desktop,
             // while making the entire empty space above her 100% click-through!
             _hudCard.Visibility = show ? Visibility.Visible : Visibility.Hidden;
             UpdateBubbleVisibility();
+#endif
         }
 
         private void UpdateBubbleVisibility()
         {
+            if (IsSplitActive)
+            {
+                SyncSplitBubbles();
+                return;
+            }
+            SyncSplitBubbles();
             if (!_settings.ShowBubble || _pomoAlert.Visibility==Visibility.Visible)
             {
                 _bubbleHost.Visibility = Visibility.Hidden;
@@ -1919,6 +2053,27 @@ namespace HakimiDesktopPet
 
             bool preview = _mode != "live";
             var c = _codex;
+#if OFFLINE_MODE
+            int five = 99, week = 99;
+            weeklyPct = shortPct = 99;
+            string gs = "", gw = "";
+            shortIso = weeklyIso = "";
+            agentStatus = "idle";
+            exhausted = false;
+            foundTr = false;
+            quotaSource = "local";
+            if (preview && (_mode!="working" || _showcase))
+            {
+                week = weeklyPct = (_mode == "empty" || _mode == "rest") ? 0 : 99;
+                five = shortPct = _mode == "low" ? Config.LowIdlePercent : week;
+            }
+            int fish=MinLeft(weeklyPct,shortPct), stars=MinLeft(five,week);
+            bool qOnline = true, qBusy = false;
+            long qCtxUsed = 0, qCtxLimit = Config.QwenContextTokens, qCache = 0, qDecoded = 0;
+            bool previewQwen = _showcase || _mode == "full" || _mode == "working";
+            bool qEffOnline = (_mode != "empty" && _mode != "rest");
+            bool qEffBusy = _mode == "working";
+#else
             int five = CodexData.Remaining(c.Five,c.FiveReset), week = CodexData.Remaining(c.Week,c.WeekReset);
             string gs = Iso(c.FiveReset), gw = Iso(c.WeekReset);
             if (quotaSource == "syncing") { weeklyPct = shortPct = -1; }
@@ -1947,6 +2102,7 @@ namespace HakimiDesktopPet
             bool previewQwen = _showcase || _mode == "full" || _mode == "working";
             bool qEffOnline = previewQwen || qOnline;
             bool qEffBusy = previewQwen ? _mode == "working" : qBusy;
+#endif
             int qCtxRemPct = qCtxLimit > 0 ? Math.Max(0, Math.Min(100, (int)Math.Round(100.0 * (1.0 - (double)qCtxUsed / qCtxLimit)))) : 100;
 
             SetHakimiMood(CloudMood(shortPct, weeklyPct, agentStatus=="working"), motionTime);
@@ -1973,13 +2129,26 @@ namespace HakimiDesktopPet
             SetQwenMeter(5, qEffOnline ? "满杯 ∞" : "待点炉", qEffBusy ? "推演中" : (qEffOnline ? Config.QwenDevice : "离线"), qEffOnline ? 1.0 : 0.15, true);
 
             _tags[0].Text="哈基米";
-            _tags[1].Text=trio ? ("Astra · ✦ " + Pct(stars)) : "Astra";
+#if OFFLINE_MODE
+            _tags[1].Text="Astra";
+#else
+            _tags[1].Text=(trio && !IsSplitActive) ? ("Astra · ✦ " + Pct(stars)) : "Astra";
+#endif
             _tags[2].Text="千问大小姐";
             RenderStarJar(stars);
+#if OFFLINE_MODE
+            _starText.Text = stars == 0 ? "✧" : "✦";
+            _starTagText.Text = stars == 0 ? "星光小憩" : "星晶瓶";
+#endif
             if (_bowl.Visibility==Visibility.Visible)
             {
                 RenderFishBowl(Math.Max(0,fish));
+#if OFFLINE_MODE
+                _bowlPctText.Text = fish == 0 ? "0" : "🐟";
+                _bowlTagText.Text = fish == 0 ? "空盆啦" : "小鱼干";
+#else
                 if(fish<0) { _bowlPctText.Text="—"; _bowlTagText.Text="待同步"; _bowlTagText.Foreground=BrushOf(Iris); }
+#endif
             }
             if (_teaCup.Visibility==Visibility.Visible)
             {
@@ -2492,7 +2661,11 @@ namespace HakimiDesktopPet
             if (!isDump)
             {
                 bool createdNew;
+#if OFFLINE_MODE
+                singleMutex = new Mutex(true, "Local\\AntigravityHakimiDesktopPet_Offline_v1", out createdNew);
+#else
                 singleMutex = new Mutex(true, "Local\\AntigravityHakimiDesktopPet_v1", out createdNew);
+#endif
                 if (!createdNew)
                 {
                     return;

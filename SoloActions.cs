@@ -21,13 +21,13 @@ namespace HakimiDesktopPet
 
         private void InitSoloOverlay(Grid actorsGrid)
         {
-            _soloBackOverlay = new SoloStageOverlay(this, true);
+            _soloBackOverlay = new SoloStageOverlay(this, true, -1);
             Grid.SetColumn(_soloBackOverlay, 0);
             Grid.SetColumnSpan(_soloBackOverlay, 6);
             Panel.SetZIndex(_soloBackOverlay, -1);
             actorsGrid.Children.Add(_soloBackOverlay);
 
-            _soloOverlay = new SoloStageOverlay(this, false);
+            _soloOverlay = new SoloStageOverlay(this, false, -1);
             Grid.SetColumn(_soloOverlay, 0);
             Grid.SetColumnSpan(_soloOverlay, 6);
             Panel.SetZIndex(_soloOverlay, 49);
@@ -38,6 +38,7 @@ namespace HakimiDesktopPet
         {
             if (_soloBackOverlay != null) _soloBackOverlay.InvalidateVisual();
             if (_soloOverlay != null) _soloOverlay.InvalidateVisual();
+            InvalidateSplitSoloOverlays();
         }
 
         private MenuItem BuildSoloMenu()
@@ -304,6 +305,7 @@ namespace HakimiDesktopPet
         {
             private readonly PetWindow owner;
             private readonly bool isBackLayer;
+            private readonly int podFilter; // -1 = main window (all when merged, Hakimi 0 when split); 1/2 = split pod
 
             // Zero-GC frozen brushes, pens & high-craft vector DrawingGroups
             private static readonly Brush
@@ -388,10 +390,11 @@ namespace HakimiDesktopPet
             private readonly MatrixTransform[] xforms = new MatrixTransform[48];
             private int xIdx;
 
-            public SoloStageOverlay(PetWindow host, bool backLayer)
+            public SoloStageOverlay(PetWindow host, bool backLayer, int filter)
             {
                 owner = host;
                 isBackLayer = backLayer;
+                podFilter = filter;
                 IsHitTestVisible = false;
                 for (int i = 0; i < xforms.Length; i++) xforms[i] = new MatrixTransform();
             }
@@ -618,6 +621,14 @@ namespace HakimiDesktopPet
             protected override void OnRender(DrawingContext c)
             {
                 if (owner._soloKind == 0 || owner._soloPet < 0) return;
+                if (podFilter == -1)
+                {
+                    if (owner.IsSplitActive && owner._soloPet != 0) return;
+                }
+                else
+                {
+                    if (!owner.IsSplitActive || owner._soloPet != podFilter) return;
+                }
                 double t = owner._animClock.Elapsed.TotalSeconds;
                 double age = t - owner._soloStart;
                 if (age < 0 || age >= owner._soloDuration) return;

@@ -92,10 +92,14 @@ namespace HakimiDesktopPet
         {
             get
             {
+#if OFFLINE_MODE
+                return _showcase || _settings.QwenShow != "hidden";
+#else
                 if (_showcase || _settings.QwenShow == "always") return true;
                 if (_settings.QwenShow == "hidden") return false;
                 // Default "auto": automatically appears when local llama-server is online!
                 return _qwen.Online;
+#endif
             }
         }
 
@@ -107,7 +111,11 @@ namespace HakimiDesktopPet
                 Height = 194,
                 Background = null,
                 Cursor = Cursors.Hand,
+#if OFFLINE_MODE
+                ToolTip = "千问大小姐 · 左键摸头互动 · 按住拖动 · 右键打开菜单"
+#else
                 ToolTip = "千问大小姐 · 点我查看 " + Config.QwenModel + " 详情，按住拖动"
+#endif
             };
 
             // Clean DropShadowEffect on _qwenImage matches Astra & Hakimi floating style 1:1
@@ -166,7 +174,11 @@ namespace HakimiDesktopPet
                 Margin = new Thickness(0, 0, 0, 7),
                 Cursor = Cursors.Hand,
                 Background = Brushes.Transparent,
+#if OFFLINE_MODE
+                ToolTip = "手打烤珍珠奶茶杯 · 左键戳一下互动 · 按住拖动"
+#else
                 ToolTip = "本地全糖珍珠奶茶杯（无限续杯）· 点击收起或固定面板"
+#endif
             };
 
             Canvas c = new Canvas
