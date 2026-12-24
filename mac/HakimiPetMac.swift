@@ -2,8 +2,9 @@ import Cocoa
 import QuartzCore
 
 // ============================================================================
-// HakimiPet Offline Edition for macOS (Native Swift + AppKit, Zero Dependencies)
-// Pure mouse-play desktop pet featuring 哈基米 (0), Astra (1), and 千问大小姐 (2).
+// HakimiPet for macOS (Native Swift + AppKit, Zero Dependencies)
+// Default build (HakimiPet.app): Online edition with local Codex live status & quota sync.
+// Offline build (-D OFFLINE_MODE -> HakimiPetOffline.app): Pure mouse-play edition.
 // Supports both classic side-by-side formation and Free-Split independent dragging.
 // Reuses the sprites/ artwork from the repository root (../sprites/).
 // ============================================================================
@@ -1686,11 +1687,28 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.splitMode && settings.displayMode != "solo"
     }
 
+    #if OFFLINE_MODE
+    private var codexSyncEnabled: Bool { false }
+    #else
+    private var codexSyncEnabled: Bool { settings.codexSync }
+    #endif
+
     override init() {
         let appSup = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        #if OFFLINE_MODE
         let dir = appSup.appendingPathComponent("HakimiPetOffline", isDirectory: true)
+        #else
+        let dir = appSup.appendingPathComponent("HakimiPet", isDirectory: true)
+        #endif
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         settingsURL = dir.appendingPathComponent("settings.json")
+        #if !OFFLINE_MODE
+        let legacyURL = appSup.appendingPathComponent("HakimiPetOffline/settings.json")
+        if !FileManager.default.fileExists(atPath: settingsURL.path),
+           FileManager.default.fileExists(atPath: legacyURL.path) {
+            try? FileManager.default.copyItem(at: legacyURL, to: settingsURL)
+        }
+        #endif
         super.init()
         loadSettings()
     }
@@ -1714,11 +1732,14 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             name: NSApplication.didChangeScreenParametersNotification,
             object: nil
         )
-        say("✨ 哈基米 · Astra · 千问（macOS 原生版）报道！支持自由拆分与本地 Codex 状态联动哦～", speaker: 0, seconds: 5.5)
-
-        if settings.codexSync {
+        #if OFFLINE_MODE
+        say("✨ 哈基米 · Astra · 千问（macOS 离线纯玩版）报道！右键可切换自由拆分与互动哦～", speaker: 0, seconds: 5.5)
+        #else
+        say("✨ 哈基米 · Astra · 千问（macOS 在线版）报道！支持自由拆分与本地 Codex 状态联动哦～", speaker: 0, seconds: 5.5)
+        if codexSyncEnabled {
             triggerCodexPoll(force: true)
         }
+        #endif
 
         timer = Timer.scheduledTimer(withTimeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
             self?.tick()
@@ -1841,7 +1862,11 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         statusItem.button?.title = "🐾"
+        #if OFFLINE_MODE
         statusItem.button?.toolTip = "哈基米 · Astra · 千问（离线纯玩版）"
+        #else
+        statusItem.button?.toolTip = "哈基米 · Astra · 千问（Codex 实况版）"
+        #endif
         statusMenu = NSMenu()
         statusMenu.delegate = self
         statusItem.menu = statusMenu
@@ -2316,7 +2341,7 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         // Poll local Codex sessions + rate limits on background queue (zero UI blocking)
-        if settings.codexSync && t - lastCodexPollAt >= 2.0 {
+        if codexSyncEnabled && t - lastCodexPollAt >= 2.0 {
             lastCodexPollAt = t
             triggerCodexPoll(force: false)
         }
@@ -2328,7 +2353,7 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
             cachedIdleSec = systemIdleSeconds()
         }
         let idleSec = cachedIdleSec
-        let codexBusyLive = settings.codexSync && mode == "live" && codex.isBusy
+        let codexBusyLive = codexSyncEnabled && mode == "live" && codex.isBusy
         if duoNapActive {
             let expired = duoNapManual && (t - duoNapStart >= 14.0)
             let moved = !duoNapManual && idleSec < 1.5
@@ -2444,7 +2469,7 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     pose = "empty"
                 } else if effectiveMode == "empty" {
                     pose = "aba"
-                } else if i == 1 && settings.codexSync && codex.hasData {
+                } else if i == 1 && codexSyncEnabled && codex.hasData {
                     if codex.isExhausted {
                         pose = "aba"
                     } else if codex.isBusy {
@@ -2607,11 +2632,12 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func triggerCodexPoll(force: Bool) {
+        guard codexSyncEnabled else { return }
         codexMonitor.poll(force: force) { [weak self] snap in
             guard let self = self else { return }
             let prevBusy = self.wasCodexBusy
             self.codex = snap
-            let nowBusy = self.settings.codexSync && snap.isBusy
+            let nowBusy = self.codexSyncEnabled && snap.isBusy
             self.wasCodexBusy = nowBusy
             if prevBusy && !nowBusy && self.mode == "live" && self.petVisible[1] {
                 let t = self.nowSec()
@@ -2629,7 +2655,7 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func currentCodexPill() -> (String, Int) {
-        guard settings.codexSync && codex.hasData else { return ("", 0) }
+        guard codexSyncEnabled && codex.hasData else { return ("", 0) }
         let f = codex.fiveRemaining
         let w = codex.weekRemaining
         if codex.isExhausted {
@@ -2660,11 +2686,11 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func announceCodexStatus(refresh: Bool) {
-        if refresh && settings.codexSync {
+        if refresh && codexSyncEnabled {
             triggerCodexPoll(force: true)
         }
-        guard settings.codexSync else {
-            say("🌙 Codex 状态同步已关闭，可在右键菜单重新开启哦✧", speaker: 1, seconds: 3.8)
+        guard codexSyncEnabled else {
+            say("🌙 当前为离线纯玩模式，不读取本地 Codex 状态哦✧", speaker: 1, seconds: 3.8)
             return
         }
         guard codex.hasData else {
@@ -2734,6 +2760,7 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         m.addItem(.separator())
 
+        #if !OFFLINE_MODE
         let codexRoot = NSMenuItem(title: "🌙 Codex 实况状态", action: nil, keyEquivalent: "")
         let codexSub = NSMenu()
         let statusLine: String
@@ -2784,6 +2811,7 @@ final class PetAppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         codexRoot.submenu = codexSub
         m.addItem(codexRoot)
         m.addItem(.separator())
+        #endif
 
         let duoRoot = NSMenuItem(title: "💞 哈基米 × Astra 双人互动", action: nil, keyEquivalent: "")
         let duoSub = NSMenu()

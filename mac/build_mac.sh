@@ -3,23 +3,48 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-APP_NAME="HakimiPetOffline"
+BUILD_ONLY=0
+OFFLINE=0
+
+for arg in "$@"; do
+  case "$arg" in
+    --offline) OFFLINE=1 ;;
+    --build-only) BUILD_ONLY=1 ;;
+    -h|--help)
+      echo "Usage: ./mac/build_mac.sh [--offline] [--build-only]"
+      echo "  (default)     Build mac/HakimiPet.app (Online edition with local Codex live status)"
+      echo "  --offline     Build mac/HakimiPetOffline.app (Pure offline mouse-play edition)"
+      echo "  --build-only  Compile .app bundle without launching it"
+      exit 0
+      ;;
+    *)
+      echo "[ERROR] Unknown option: $arg (supported: --offline, --build-only)"
+      exit 1
+      ;;
+  esac
+done
+
+if [[ "$OFFLINE" -eq 1 ]]; then
+  APP_NAME="HakimiPetOffline"
+  DISPLAY_NAME="哈基米 · Astra · 千问（离线纯玩版）"
+  BUNDLE_ID="local.hakimipet.offline"
+else
+  APP_NAME="HakimiPet"
+  DISPLAY_NAME="哈基米 · Astra · 千问"
+  BUNDLE_ID="local.hakimipet.app"
+fi
+
 APP_BUNDLE="$SCRIPT_DIR/${APP_NAME}.app"
 CONTENTS="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
 RES_DIR="$CONTENTS/Resources"
-BUILD_ONLY=0
-
-if [[ "${1:-}" == "--build-only" ]]; then
-  BUILD_ONLY=1
-fi
 
 if ! command -v swiftc >/dev/null 2>&1; then
   echo "[ERROR] 未检测到 swiftc，请先在终端执行: xcode-select --install"
   exit 1
 fi
 
-# Close any running instance cleanly
+# Close any running instance of the target edition cleanly
 pkill -x "$APP_NAME" 2>/dev/null || true
 sleep 0.3
 
@@ -27,14 +52,23 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$MACOS_DIR" "$RES_DIR"
 
 ARCH="$(uname -m)"
-echo "Compiling ${APP_NAME} (macOS Native Swift / AppKit, arch=${ARCH})..."
-swiftc -O -swift-version 5 \
-  -framework Cocoa \
-  -framework QuartzCore \
-  "$SCRIPT_DIR/HakimiPetMac.swift" \
-  -o "$MACOS_DIR/$APP_NAME"
+if [[ "$OFFLINE" -eq 1 ]]; then
+  echo "Compiling ${APP_NAME} (macOS Native Swift / AppKit, OFFLINE_MODE, arch=${ARCH})..."
+  swiftc -O -swift-version 5 -D OFFLINE_MODE \
+    -framework Cocoa \
+    -framework QuartzCore \
+    "$SCRIPT_DIR/HakimiPetMac.swift" \
+    -o "$MACOS_DIR/$APP_NAME"
+else
+  echo "Compiling ${APP_NAME} (macOS Native Swift / AppKit, Online Codex Edition, arch=${ARCH})..."
+  swiftc -O -swift-version 5 \
+    -framework Cocoa \
+    -framework QuartzCore \
+    "$SCRIPT_DIR/HakimiPetMac.swift" \
+    -o "$MACOS_DIR/$APP_NAME"
+fi
 
-# Bundle only sprites needed by the offline edition inside .app (skips online-only dragon sheets & Win transition frames)
+# Bundle only sprites needed on macOS inside .app (skips Windows-only dragon flight sheets & transition frames)
 if [[ -d "$PROJECT_ROOT/sprites" ]]; then
   mkdir -p "$RES_DIR/sprites"
   for f in "$PROJECT_ROOT/sprites/"*.png; do
@@ -72,17 +106,17 @@ cat > "$CONTENTS/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key>
-  <string>HakimiPetOffline</string>
+  <string>${APP_NAME}</string>
   <key>CFBundleDisplayName</key>
-  <string>哈基米 · Astra · 千问（macOS 版）</string>
+  <string>${DISPLAY_NAME}</string>
   <key>CFBundleIdentifier</key>
-  <string>local.hakimipet.offline</string>
+  <string>${BUNDLE_ID}</string>
   <key>CFBundleVersion</key>
   <string>1.0</string>
   <key>CFBundleShortVersionString</key>
   <string>1.0</string>
   <key>CFBundleExecutable</key>
-  <string>HakimiPetOffline</string>
+  <string>${APP_NAME}</string>
   <key>CFBundlePackageType</key>
   <string>APPL</string>
   ${ICON_KEY}

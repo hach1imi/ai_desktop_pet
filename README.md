@@ -26,15 +26,23 @@
 
 ### macOS 原生版（支持 Apple Silicon & Intel）
 
-原生 Swift + AppKit 实现，零第三方依赖，**已支持桌宠悬浮、点击穿透、自由拆分独立拖动、互动演出，以及本地 Codex 状态与额度联动**（自动读取 `~/.codex/sessions/` 与 `codex app-server`，未安装 Codex 时无缝退回离线纯玩模式）。跟随前台输入框装饰（Windows UI Automation）目前仅限 Windows 端。
+原生 Swift + AppKit 实现，零第三方依赖，与 Windows 一样区分**在线版**与**离线纯玩版**：
+
+- **在线版（默认，`HakimiPet.app`）**：支持桌宠悬浮、点击穿透、自由拆分独立拖动、完整互动演出，以及**本地 Codex 状态与额度联动**（自动读取 `~/.codex/sessions/` 与 `codex app-server`，未装 Codex 时自动静默退回纯玩）。
+- **离线纯玩版（`HakimiPetOffline.app`）**：完全不读取 `~/.codex` 或调用外部 CLI，纯粹桌面互动。
+- 跟随前台输入框装饰（Windows UI Automation）目前仅限 Windows 端。
 
 确保已安装 Xcode Command Line Tools（`xcode-select --install`），在仓库根目录运行：
 
 ```bash
+# 在线版（生成 mac/HakimiPet.app）
 ./mac/build_mac.sh
+
+# 离线纯玩版（生成 mac/HakimiPetOffline.app）
+./mac/build_mac.sh --offline
 ```
 
-即可在 `mac/` 目录生成原生架构的 `HakimiPetOffline.app` 并自动启动。详细说明见 [mac/README.md](mac/README.md)。
+详细说明见 [mac/README.md](mac/README.md)。
 
 ### 基础互动
 
